@@ -10,6 +10,12 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-02
+
+### Changed
+
+- Pins arrow-mlake-mojo 0.4.3, brotli-mojo 0.2.3, deflate-mojo 0.3.3, hashes-mojo 0.2.3, lint-mojo 0.2.3, lz4-mojo 0.2.3, snappy-mojo 0.2.3, threads-mojo 0.7.3, thrift-mojo 0.2.3, zstd-mojo 0.4.2.
+
 ## [0.15.2] - 2026-11-26
 
 ### Changed

@@ -2,7 +2,7 @@
 authors = ["Marius S <39998+winding-lines@users.noreply.github.com>"]
 channels = ["https://conda.modular.com/max-nightly", "conda-forge"]
 name = "parquet.mojo"
-version = "0.15.2"
+version = "0.15.3"
 description = "Native pure-Mojo Apache Parquet — footer, pages, every encoding, and Arrow output over the C Data Interface."
 preview = ["pixi-build"]
 platforms = ["osx-arm64", "linux-64"]
@@ -115,7 +115,7 @@ lint-codecs = { cmd = "mojolint --lsp -I src -I tests -I ../arrow-mlake.mojo/src
 # Conda package name is parquet-mojo; the Mojo import stays `from parquet import …`.
 [package]
 name = "parquet-mojo"
-version = "0.15.2"
+version = "0.15.3"
 
 [package.build]
 backend = { name = "pixi-build-mojo", version = "0.*" }
@@ -129,24 +129,24 @@ extra-args = ["-I", "$PREFIX/lib/mojo"]
 
 [package.host-dependencies]
 mojo-compiler = "==1.3.0.dev2026120205"
-arrow-mlake-mojo = { git = "https://github.com/magmalake/arrow-mlake.mojo", rev = "f6f0007004abc48ab910f10fc72378f35bd9bdb6" }
-threads-mojo = { git = "https://github.com/magmalake/threads.mojo", rev = "281983554c4d88e84279ff67360b8a55f2f35d09" }
-thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "8a94af587abb15a922cf9cea6d7a91e3fbf9778a" }
-hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "fdb52f7c13e958c8a290061709574f939922e25a" }
-snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "e9a28050e014c7e29bf26cca59a0d129c92dfff2" }
-deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "1a3b3e94af8a6097c49368a33e846283d755832e" }
+arrow-mlake-mojo = { git = "https://github.com/magmalake/arrow-mlake.mojo", rev = "7e8bc3d59553094935046abb0ff18b1235e61416" }
+threads-mojo = { git = "https://github.com/magmalake/threads.mojo", rev = "ab965180c3d6f54c6a371e794b7a782c00fe12d6" }
+thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "3058a9da69e932ed8aac92bc8bdf61a6da52dec3" }
+hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "0563a829a67e9b88b4205c7a6b653dff6b15cb02" }
+snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "727ea6ede97a19abc991efa34eaed0851848bfc1" }
+deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "dbc9afb3ef015ce0b8532878747697939b6583e1" }
 
 [package.build-dependencies]
 mojo-compiler = "==1.3.0.dev2026120205"
 
 [package.run-dependencies]
 mojo-compiler = "==1.3.0.dev2026120205"
-arrow-mlake-mojo = { git = "https://github.com/magmalake/arrow-mlake.mojo", rev = "f6f0007004abc48ab910f10fc72378f35bd9bdb6" }
-threads-mojo = { git = "https://github.com/magmalake/threads.mojo", rev = "281983554c4d88e84279ff67360b8a55f2f35d09" }
-thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "8a94af587abb15a922cf9cea6d7a91e3fbf9778a" }
-hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "fdb52f7c13e958c8a290061709574f939922e25a" }
-snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "e9a28050e014c7e29bf26cca59a0d129c92dfff2" }
-deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "1a3b3e94af8a6097c49368a33e846283d755832e" }
+arrow-mlake-mojo = { git = "https://github.com/magmalake/arrow-mlake.mojo", rev = "7e8bc3d59553094935046abb0ff18b1235e61416" }
+threads-mojo = { git = "https://github.com/magmalake/threads.mojo", rev = "ab965180c3d6f54c6a371e794b7a782c00fe12d6" }
+thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "3058a9da69e932ed8aac92bc8bdf61a6da52dec3" }
+hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "0563a829a67e9b88b4205c7a6b653dff6b15cb02" }
+snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "727ea6ede97a19abc991efa34eaed0851848bfc1" }
+deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "dbc9afb3ef015ce0b8532878747697939b6583e1" }
 
 # threads.mojo keeps the declarations that toolchains spell differently in
 # `compat/`, and single-sources everything else. The `-I` is set once here
@@ -178,9 +178,9 @@ format-check = { cmd = "mojo format src tests bench && git diff --exit-code -- s
 # for a bare clone, since pixi solves every environment even when it installs
 # one.
 [feature.codecs.dependencies]
-zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "2c978c8de9bbfa1975d7d6c0c370ae3adb4ba008" }
-lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "0fe5455c8c016a0fa9541bb86a1ac04d83dce382" }
-brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "def9ac5fa6cde0b9e12c20994a5ae971b946b885" }
+zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "eb95f95d69e72f32bcf667ce3b52d2956e483df6" }
+lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "3a055646ad0b204f2c2e6cc9f5a9add217996bf1" }
+brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "3a20dd9ec1822b43d1bf3e1b22792c3200a74b63" }
 
 [target.osx-arm64.activation.env]
 SHLIB_EXT = ".dylib"
@@ -198,12 +198,12 @@ SHLIB_EXT = ".so"
 # — see the note at the top of this file.
 [feature.bench.dependencies]
 bench-mojo = { git = "https://github.com/magmalake/bench.mojo", rev = "d6fdce05c4877c007a2f3aa9b03026d8e6b066e6" }
-arrow-mlake-mojo = { git = "https://github.com/magmalake/arrow-mlake.mojo", rev = "f6f0007004abc48ab910f10fc72378f35bd9bdb6" }
-threads-mojo = { git = "https://github.com/magmalake/threads.mojo", rev = "281983554c4d88e84279ff67360b8a55f2f35d09" }
-thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "8a94af587abb15a922cf9cea6d7a91e3fbf9778a" }
-hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "fdb52f7c13e958c8a290061709574f939922e25a" }
-snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "e9a28050e014c7e29bf26cca59a0d129c92dfff2" }
-deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "1a3b3e94af8a6097c49368a33e846283d755832e" }
+arrow-mlake-mojo = { git = "https://github.com/magmalake/arrow-mlake.mojo", rev = "7e8bc3d59553094935046abb0ff18b1235e61416" }
+threads-mojo = { git = "https://github.com/magmalake/threads.mojo", rev = "ab965180c3d6f54c6a371e794b7a782c00fe12d6" }
+thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "3058a9da69e932ed8aac92bc8bdf61a6da52dec3" }
+hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "0563a829a67e9b88b4205c7a6b653dff6b15cb02" }
+snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "727ea6ede97a19abc991efa34eaed0851848bfc1" }
+deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "dbc9afb3ef015ce0b8532878747697939b6583e1" }
 
 [feature.bench.tasks]
 bench = "mkdir -p build && mojo build -I src -I $CONDA_PREFIX/lib/mojo bench/bench_parquet.mojo -o build/bench-parquet && ./build/bench-parquet"
@@ -263,4 +263,4 @@ mojo = "==1.3.0.dev2026120205"
 # Added by `pixi shelf add lint-mojo`: the linter comes from GitHub as a pixi
 # source dependency pinned at the revision mojoshelf published, and builds
 # the `mojolint` executable into every environment next to mojo-lsp-server.
-lint-mojo = { git = "https://github.com/magmalake/lint.mojo.git", rev = "1eb32b9d4ccf9c730007197a970353c0d3661c70" }
+lint-mojo = { git = "https://github.com/magmalake/lint.mojo.git", rev = "13fa52fc3a17d0e89939e6fad1dce577c876a5a6" }
