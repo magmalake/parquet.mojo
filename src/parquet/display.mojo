@@ -23,6 +23,8 @@ from arrow_mlake.arrow import (
     ArrayData,
     bit_get,
 )
+from parquet.variant import VARIANT_EXTENSION
+from parquet.variant_arrow import variant_json_at
 from std.memory import bitcast
 
 comptime HEXDIGITS = "0123456789abcdef"
@@ -195,6 +197,10 @@ def value_json(arena: ArrayArena, node: Int, i: Int) raises -> String:
             out += value_json(arena, vf, k)
         out += "}"
         return out^
+    if id == AT_STRUCT and a.type.extension == VARIANT_EXTENSION:
+        # The value the Variant holds, not its two encoded binaries.
+        var got = variant_json_at(arena, node, i)
+        return got.value() if got else String("null")
     if id == AT_STRUCT:
         var out = String("{")
         for k in range(len(a.children)):

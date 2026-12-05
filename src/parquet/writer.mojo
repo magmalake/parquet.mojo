@@ -89,6 +89,8 @@ from parquet.encoding import (
 )
 from parquet.rle_encode import encode_hybrid, encode_levels
 from parquet.stats import compare_bytes
+from parquet.variant import VARIANT_EXTENSION
+from parquet.variant_arrow import check_variant_for_write, check_variant_values
 from std.memory import bitcast
 from std.sys import size_of
 from threads import num_cpus, parallel_for
@@ -130,6 +132,7 @@ from thrift import (
     TimestampType,
     Type,
     UUIDType,
+    VariantType,
     write_footer,
     write_footer_trailer,
 )
@@ -487,7 +490,17 @@ def _build_node(
 
     if id == AT_STRUCT:
         w.kind = WN_STRUCT
-        s.elements.append(_elem(name^, rep, len(a.children), a.field_id))
+        var group = _elem(name^, rep, len(a.children), a.field_id)
+        if a.type.extension == VARIANT_EXTENSION:
+            # An unshredded Variant: the struct's `metadata` and `value`
+            # children go out as they are, under the `VARIANT` annotation.
+            check_variant_for_write(arena, node)
+            var vt = VariantType()
+            vt.specification_version = Int8(1)
+            var lt = LogicalType()
+            lt.VARIANT = vt^
+            group.logicalType = lt^
+        s.elements.append(group^)
         var me = len(s.nodes)
         s.nodes.append(w^)
         path.append(s.elements[len(s.elements) - 1].name.copy())
@@ -2020,6 +2033,7 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
         """Check the batch, start the file on the first one; its row count."""
         if len(roots) == 0:
             raise Error("parquet.writer: a batch needs at least one column")
+        check_variant_values(arena, roots)
         if not self._started:
             self.schema = build_write_schema(arena, roots)
             var magic = List[UInt8]()

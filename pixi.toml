@@ -62,6 +62,9 @@ fmt = { cmd = "mojo format src tests bench" }
 format-check = { cmd = "mojo format src tests bench && git diff --exit-code -- src tests bench" }
 # Regenerate tests/fixtures/*.parquet and their pyarrow oracles (needs `uv`).
 fixtures = { cmd = "bash tools/gen_fixtures.sh" }
+# Regenerate tests/fixtures/variant/ — Variant files written by DuckDB, and
+# what DuckDB reads back from them (needs `uv`).
+variant-fixtures = { cmd = "bash tools/gen_variant_fixtures.sh" }
 # Build the Arrow C Data Interface shared library and import it into pyarrow.
 carrow-lib = { cmd = "mkdir -p build && mojo build --emit shared-lib tools/carrow_export.mojo -I src -I ../arrow-mlake.mojo/src -I ../memory-region.mojo/src -I ../threads.mojo/src -I $THREADS_COMPAT -I ../thrift.mojo/src -I ../hashes.mojo/src -I ../snappy.mojo/src -I ../deflate.mojo/src -o build/libpqcarrow$SHLIB_EXT" }
 verify-c = { cmd = "bash tools/verify_c_data.sh", depends-on = ["carrow-lib"] }

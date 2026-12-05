@@ -1,0 +1,289 @@
+{
+ "duckdb": "2.0.1",
+ "columns": [
+  "obj",
+  "num",
+  "arr",
+  "mixed"
+ ],
+ "rows": {
+  "obj": [
+   [
+    "OBJECT(id, name, score, tags)",
+    "{\"id\":1,\"name\":\"ada\",\"score\":9.5,\"tags\":[\"x\",\"y\"]}"
+   ],
+   [
+    "OBJECT(extra, id, name, tags)",
+    "{\"extra\":{\"deep\":[true,null]},\"id\":2,\"name\":\"bob\",\"tags\":[]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":3,\"name\":null,\"tags\":[\"z\"]}"
+   ],
+   null,
+   [
+    "VARCHAR",
+    "\"just a string\""
+   ],
+   [
+    "OBJECT(id, name, score, tags)",
+    "{\"id\":6,\"name\":\"Ωμέγα 🐢\",\"score\":-0.25,\"tags\":[\"a\",\"b\",\"c\"]}"
+   ],
+   [
+    "OBJECT()",
+    "{}"
+   ],
+   [
+    "OBJECT(id, name, score, tags)",
+    "{\"id\":8,\"name\":\"eve\",\"score\":1e300,\"tags\":[\"q\"]}"
+   ],
+   [
+    "OBJECT(id, name)",
+    "{\"id\":9,\"name\":\"a string that is comfortably longer than sixty-four bytes, to leave the short-string form\"}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":10,\"name\":\"x\",\"tags\":[\"r\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":11,\"name\":\"y\",\"tags\":[\"s\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":12,\"name\":\"z\",\"tags\":[\"t\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":13,\"name\":\"w\",\"tags\":[\"u\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":14,\"name\":\"v\",\"tags\":[\"v\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":15,\"name\":\"u\",\"tags\":[\"w\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":16,\"name\":\"t\",\"tags\":[\"x\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":17,\"name\":\"s\",\"tags\":[\"y\"]}"
+   ],
+   [
+    "OBJECT(id, name, tags)",
+    "{\"id\":18,\"name\":\"r\",\"tags\":[\"z\"]}"
+   ]
+  ],
+  "num": [
+   [
+    "INT32",
+    "1"
+   ],
+   [
+    "INT32",
+    "300"
+   ],
+   [
+    "VARCHAR",
+    "\"not a number\""
+   ],
+   null,
+   null,
+   [
+    "INT32",
+    "-2147483648"
+   ],
+   [
+    "INT64",
+    "9007199254740993"
+   ],
+   [
+    "INT32",
+    "42"
+   ],
+   [
+    "INT32",
+    "43"
+   ],
+   [
+    "INT32",
+    "44"
+   ],
+   [
+    "INT32",
+    "45"
+   ],
+   [
+    "INT32",
+    "46"
+   ],
+   [
+    "INT32",
+    "47"
+   ],
+   [
+    "INT32",
+    "48"
+   ],
+   [
+    "INT32",
+    "49"
+   ],
+   [
+    "INT32",
+    "50"
+   ],
+   [
+    "INT32",
+    "51"
+   ],
+   [
+    "INT32",
+    "52"
+   ]
+  ],
+  "arr": [
+   [
+    "ARRAY(3)",
+    "[1,2,3]"
+   ],
+   [
+    "ARRAY(1)",
+    "[4]"
+   ],
+   [
+    "ARRAY(4)",
+    "[5,\"six\",null,{\"seven\":7}]"
+   ],
+   null,
+   [
+    "ARRAY(0)",
+    "[]"
+   ],
+   [
+    "ARRAY(3)",
+    "[-1,0,1]"
+   ],
+   [
+    "ARRAY(2)",
+    "[[1,2],[3]]"
+   ],
+   [
+    "ARRAY(2)",
+    "[8,9]"
+   ],
+   [
+    "ARRAY(1)",
+    "[10]"
+   ],
+   [
+    "ARRAY(2)",
+    "[11,12]"
+   ],
+   [
+    "ARRAY(1)",
+    "[13]"
+   ],
+   [
+    "ARRAY(1)",
+    "[14]"
+   ],
+   [
+    "ARRAY(1)",
+    "[15]"
+   ],
+   [
+    "ARRAY(1)",
+    "[16]"
+   ],
+   [
+    "ARRAY(1)",
+    "[17]"
+   ],
+   [
+    "ARRAY(1)",
+    "[18]"
+   ],
+   [
+    "ARRAY(1)",
+    "[19]"
+   ],
+   [
+    "ARRAY(1)",
+    "[20]"
+   ]
+  ],
+  "mixed": [
+   null,
+   [
+    "BOOL_TRUE",
+    "true"
+   ],
+   [
+    "BOOL_FALSE",
+    "false"
+   ],
+   null,
+   [
+    "INT8",
+    "127"
+   ],
+   [
+    "INT16",
+    "-32768"
+   ],
+   [
+    "INT64",
+    "9223372036854775807"
+   ],
+   [
+    "DOUBLE",
+    "1.5"
+   ],
+   [
+    "FLOAT",
+    "0.25"
+   ],
+   [
+    "DECIMAL(5, 2)",
+    "123.45"
+   ],
+   [
+    "DECIMAL(38, 3)",
+    "12345678901234567890.123"
+   ],
+   [
+    "DATE",
+    "\"2025-04-16\""
+   ],
+   [
+    "TIMESTAMP_MICROS",
+    "\"2025-04-16 12:34:56.78\""
+   ],
+   [
+    "TIMESTAMP_MICROS_TZ",
+    "\"2025-04-16 12:34:56.78+00\""
+   ],
+   [
+    "TIME_MICROS",
+    "\"12:33:54.123456\""
+   ],
+   [
+    "BLOB",
+    "\"\\\\x01\\\\xFF\\\\x00\""
+   ],
+   [
+    "UUID",
+    "\"f24f9b64-81fa-49d1-b74e-8c09a6e31c56\""
+   ],
+   [
+    "VARCHAR",
+    "\"a string that is comfortably longer than sixty-four bytes, to leave the short-string form\""
+   ]
+  ]
+ }
+}

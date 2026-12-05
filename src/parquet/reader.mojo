@@ -52,6 +52,7 @@ from parquet.stats import (
     decode_statistic,
     decode_stats,
 )
+from parquet.variant import VARIANT_EXTENSION
 from std.memory import unsafe_memcpy
 from std.os.path import getsize
 from threads import num_cpus, parallel_for
@@ -1441,14 +1442,24 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
         return out^
 
     def statistics(self, rg: Int, leaf: Int) raises -> TypedStats:
-        """The decoded statistics of one column chunk, empty if absent."""
+        """The decoded statistics of one column chunk, empty if absent.
+
+        A column inside a Variant group reports its null and distinct counts
+        but never a min/max: those would bound the encoded bytes, not any
+        value the Variant holds.
+        """
         ref chunk = self.meta.row_groups[rg].columns[leaf]
         if not chunk.meta_data:
             return TypedStats()
         ref cm = chunk.meta_data.value()
         if not cm.statistics:
             return TypedStats()
-        return decode_stats(self.schema.leaves[leaf], cm.statistics.value())
+        var st = decode_stats(self.schema.leaves[leaf], cm.statistics.value())
+        if self.schema.leaves[leaf].in_variant:
+            st.has_min_max = False
+            st.min = ScalarValue()
+            st.max = ScalarValue()
+        return st^
 
     def offset_index(self, rg: Int, leaf: Int) raises -> Optional[OffsetIndex]:
         ref chunk = self.meta.row_groups[rg].columns[leaf]
@@ -1530,6 +1541,14 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
             while p >= 0:
                 inc[p] = True
                 p = parent[p]
+        # A Variant is only readable whole: a shredded one is rebuilt from
+        # every column under it, so any part of one brings all of it.
+        for f in range(n):
+            if (
+                inc[f]
+                and self.schema.fields[f].type.extension == VARIANT_EXTENSION
+            ):
+                self._include_subtree(f, inc)
         # A map is only a map with both halves: an included map keeps its key.
         for f in range(n):
             if not inc[f] or self.schema.fields[f].type.id != AT_MAP:
@@ -1620,7 +1639,7 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
     def _rg_matches(self, rg: Int, predicates: List[Predicate]) raises -> Bool:
         for p in predicates:
             var leaf = self.schema.leaf_by_path(p.column)
-            if leaf < 0:
+            if leaf < 0 or self.schema.leaves[leaf].in_variant:
                 continue
             var st = self.statistics(rg, leaf)
             if not st.has_min_max:
@@ -2167,7 +2186,7 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
         out.append((0, rows))
         for p in predicates:
             var leaf = self.schema.leaf_by_path(p.column)
-            if leaf < 0:
+            if leaf < 0 or self.schema.leaves[leaf].in_variant:
                 continue
             var nested = self.schema.leaves[leaf].max_rep > 0
             var oi = self.offset_index(rg, leaf)
