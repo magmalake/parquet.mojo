@@ -29,6 +29,13 @@ from carrow_check import (
 )
 from oracle import canon_value, decimal_string, double_bits, hex_of, load_oracle
 from parity import check_fixture, check_path, check_table
+from arrow_mlake.ipc import read_ipc_stream, write_ipc_stream
+from variant_check import (
+    case_bytes,
+    check_duckdb_fixture,
+    check_parquet_testing_variants,
+    check_shredded_cases,
+)
 from parquet import (
     AT_BINARY,
     AT_DATE32,
@@ -73,6 +80,7 @@ from parquet import (
     ParquetReader,
     ParquetWriter,
     Predicate,
+    RecordBatch,
     ScalarValue,
     Table,
     WriterOptions,
@@ -114,6 +122,38 @@ from parquet.schema import (
     REP_REQUIRED,
     LeafColumn,
 )
+from parquet.variant import (
+    MAX_VARIANT_DEPTH,
+    VARIANT_EXTENSION,
+    VT_INT16,
+    VT_INT32,
+    VT_INT64,
+    VT_INT8,
+    Variant,
+    VariantBuilder,
+    VariantMetadata,
+    encode_array,
+    encode_binary,
+    encode_bool,
+    encode_date,
+    encode_decimal,
+    encode_double,
+    encode_float,
+    encode_int,
+    encode_null,
+    encode_string,
+    encode_time,
+    encode_timestamp,
+    encode_uuid,
+    validate_variant,
+    variant_from_json,
+)
+from parquet.variant_arrow import (
+    VariantColumnBuilder,
+    unshred_variant,
+    variant_bytes_at,
+    variant_json_at,
+)
 from std.memory import bitcast
 from std.os import remove
 from std.testing import (
@@ -133,6 +173,7 @@ from thrift import (
     FieldRepetitionType,
     ListType,
     LogicalType,
+    VariantType,
     PageHeader,
     PageType,
     SchemaElement,
@@ -4232,6 +4273,589 @@ def test_the_earliest_corrupt_row_group_wins() raises:
             want,
             String("two corrupt row groups at ", w, " workers"),
         )
+
+
+# ── Variant ────────────────────────────────────────────────────────────────
+
+
+def test_variant_decodes_every_parquet_testing_case() raises:
+    """parquet-testing `variant/`: every primitive type id, short and long
+    strings, objects with 1/2-byte ids and offsets and a 4-byte count,
+    arrays, nesting — decoded and compared with `data_dictionary.json`."""
+    assert_equal(check_parquet_testing_variants(), 31)
+
+
+def test_variant_encoders_match_parquet_testing_bytes() raises:
+    """Each typed encoder, given the value the dictionary states, writes
+    exactly the bytes parquet-testing has for it."""
+    var cases = List[Tuple[String, List[UInt8]]]()
+    var b = List[UInt8]()
+    encode_null(b)
+    cases.append(("primitive_null", b^))
+    b = List[UInt8]()
+    encode_bool(b, True)
+    cases.append(("primitive_boolean_true", b^))
+    b = List[UInt8]()
+    encode_bool(b, False)
+    cases.append(("primitive_boolean_false", b^))
+    b = List[UInt8]()
+    encode_int(b, 42)
+    cases.append(("primitive_int8", b^))
+    b = List[UInt8]()
+    encode_int(b, 1234)
+    cases.append(("primitive_int16", b^))
+    b = List[UInt8]()
+    encode_int(b, 123456)
+    cases.append(("primitive_int32", b^))
+    b = List[UInt8]()
+    encode_int(b, 1234567890123456789)
+    cases.append(("primitive_int64", b^))
+    b = List[UInt8]()
+    encode_double(b, 1234567890.1234)
+    cases.append(("primitive_double", b^))
+    b = List[UInt8]()
+    encode_float(b, Float32(1234567940.0))
+    cases.append(("primitive_float", b^))
+    b = List[UInt8]()
+    encode_decimal(b, Int128(1234), 2)  # 12.34
+    cases.append(("primitive_decimal4", b^))
+    b = List[UInt8]()
+    encode_decimal(b, Int128(1234567890), 2, 10)  # 12345678.90, decimal8
+    cases.append(("primitive_decimal8", b^))
+    b = List[UInt8]()
+    encode_decimal(b, Int128(1234567891234567890), 2, 20)
+    cases.append(("primitive_decimal16", b^))
+    b = List[UInt8]()
+    encode_date(b, 20194)  # 2025-04-16
+    cases.append(("primitive_date", b^))
+    b = List[UInt8]()
+    # 2025-04-16 12:34:56.78-04:00 = 16:34:56.78 UTC
+    encode_timestamp(b, 1744821296780000, utc=True)
+    cases.append(("primitive_timestamp", b^))
+    b = List[UInt8]()
+    encode_timestamp(b, 1744806896780000, utc=False)
+    cases.append(("primitive_timestampntz", b^))
+    b = List[UInt8]()
+    encode_timestamp(b, 1730982834123456789, utc=True, nanos=True)
+    cases.append(("primitive_timestamp_nanos", b^))
+    b = List[UInt8]()
+    encode_timestamp(b, 1730982834123456789, utc=False, nanos=True)
+    cases.append(("primitive_timestampntz_nanos", b^))
+    b = List[UInt8]()
+    encode_time(b, 45234123456)  # 12:33:54.123456
+    cases.append(("primitive_time", b^))
+    b = List[UInt8]()
+    var uuid: List[UInt8] = [
+        0xF2,
+        0x4F,
+        0x9B,
+        0x64,
+        0x81,
+        0xFA,
+        0x49,
+        0xD1,
+        0xB7,
+        0x4E,
+        0x8C,
+        0x09,
+        0xA6,
+        0xE3,
+        0x1C,
+        0x56,
+    ]
+    encode_uuid(b, Span(uuid))
+    cases.append(("primitive_uuid", b^))
+    b = List[UInt8]()
+    var bin: List[UInt8] = [
+        0x03,
+        0x13,
+        0x37,
+        0xDE,
+        0xAD,
+        0xBE,
+        0xEF,
+        0xCA,
+        0xFE,
+    ]  # base64 AxM33q2+78r+
+    encode_binary(b, Span(bin))
+    cases.append(("primitive_binary", b^))
+    b = List[UInt8]()
+    encode_string(
+        b,
+        StringSpan("Less than 64 bytes (❤️ with utf8)").as_bytes(),
+    )
+    cases.append(("short_string", b^))
+    for c in cases:
+        var want = case_bytes(c[0])
+        assert_equal(len(want[0]), 3, c[0])  # the empty v1 dictionary
+        assert_true(c[1] == want[1], c[0])
+    # And the empty dictionary our builder writes is the same three bytes.
+    var empty = VariantBuilder().metadata()
+    assert_true(empty == case_bytes("primitive_int8")[0])
+
+
+def test_variant_unshreds_every_parquet_testing_case() raises:
+    """parquet-testing `shredded_variant/`: every valid case comes out as
+    exactly the unshredded bytes it lists, every error case raises."""
+    var got = check_shredded_cases()
+    # 138 numbered cases: one number without files (case 3), 6 that must fail, 2 that
+    # break the spec and may fail (we refuse them), and the rest that must
+    # read to exactly the expected bytes.
+    assert_equal(got[0], 129)
+    assert_equal(got[1], 6)
+    assert_equal(got[2], 2)
+
+
+def test_variant_reads_what_duckdb_wrote() raises:
+    """DuckDB's own files, unshredded and shredded, read to what DuckDB
+    itself reads from them."""
+    assert_equal(check_duckdb_fixture("duckdb_unshredded"), 72)
+    assert_equal(check_duckdb_fixture("duckdb_shredded"), 72)
+
+
+def test_variant_schema_and_extension() raises:
+    var r = ParquetReader.open("tests/fixtures/variant/duckdb_shredded.parquet")
+    ref f = r.schema.fields[r.schema.field_by_name("obj")]
+    assert_equal(f.type.id, AT_STRUCT)
+    assert_equal(f.type.extension, VARIANT_EXTENSION)
+    var inside = 0
+    for i in range(len(r.schema.leaves)):
+        if r.schema.leaves[i].in_variant:
+            inside += 1
+        else:
+            assert_equal(r.schema.leaves[i].dotted(), "id")
+    assert_equal(inside, len(r.schema.leaves) - 1)
+    # What comes out is the unshredded pair, whatever the file holds.
+    var t = r.read_table()
+    ref b = t.batches[0]
+    ref obj = b.arena.nodes[b.roots[1]]
+    assert_equal(obj.type.extension, VARIANT_EXTENSION)
+    assert_equal(len(obj.children), 2)
+    assert_equal(b.arena.nodes[obj.children[0]].name, "metadata")
+    assert_equal(b.arena.nodes[obj.children[1]].name, "value")
+    assert_false(b.arena.nodes[obj.children[0]].nullable)
+
+
+def test_variant_projection_keeps_the_group_whole() raises:
+    """Selecting any part of a shredded Variant brings all of it."""
+    var r = ParquetReader.open("tests/fixtures/variant/duckdb_shredded.parquet")
+    var deep = -1
+    for i in range(len(r.schema.fields)):
+        if r.schema.fields[i].name == "score":
+            deep = i
+    assert_true(deep >= 0)
+    r.select_fields([deep])
+    var t = r.read_table()
+    ref b = t.batches[0]
+    assert_equal(len(b.roots), 1)
+    assert_equal(
+        variant_json_at(b.arena, b.roots[0], 0).value(),
+        '{"id":1,"name":"ada","score":9.5,"tags":["x","y"]}',
+    )
+
+
+def test_variant_annotation_with_another_shape_is_a_plain_struct() raises:
+    """`VARIANT` on a group that is not metadata + value: read as the struct
+    a reader without the annotation would see, not refused."""
+    var els = List[SchemaElement]()
+    els.append(_group(String("schema"), REP_REQUIRED, 1, False))
+    var g = _group(String("v"), REP_OPTIONAL, 2, False)
+    var lt = LogicalType()
+    lt.VARIANT = VariantType()
+    g.logicalType = lt^
+    els.append(g^)
+    els.append(_leaf(String("metadata"), REP_REQUIRED, Type.BYTE_ARRAY.value))
+    els.append(_leaf(String("other"), REP_OPTIONAL, Type.INT32.value))
+    var s = build_schema(els)
+    ref f = s.fields[s.roots[0]]
+    assert_equal(f.type.id, AT_STRUCT)
+    assert_equal(f.type.extension, "")
+    assert_false(s.leaves[0].in_variant)
+    # The real shape gets the extension.
+    var ok = List[SchemaElement]()
+    ok.append(_group(String("schema"), REP_REQUIRED, 1, False))
+    var g2 = _group(String("v"), REP_OPTIONAL, 2, False)
+    var lt2 = LogicalType()
+    lt2.VARIANT = VariantType()
+    g2.logicalType = lt2^
+    ok.append(g2^)
+    ok.append(_leaf(String("value"), REP_REQUIRED, Type.BYTE_ARRAY.value))
+    ok.append(_leaf(String("metadata"), REP_REQUIRED, Type.BYTE_ARRAY.value))
+    var s2 = build_schema(ok)
+    assert_equal(s2.fields[s2.roots[0]].type.extension, VARIANT_EXTENSION)
+    assert_true(s2.leaves[0].in_variant and s2.leaves[1].in_variant)
+
+
+def _variant_rows() -> List[String]:
+    return [
+        '{"b":[1,2.5,"x",-300,70000,5000000000],"a":null,"c":{"z":true}}',
+        "[]",
+        '"short"',
+        "-9223372036854775808",
+        "1e+300",
+        '{"nested":{"deeper":{"deepest":[[],[{}]]}}}',
+        '"\\u00e9\\ud83d\\ude00 \\" \\\\ \\n"',
+        "false",
+        "null",
+    ]
+
+
+def _variant_batch(mut arena: ArrayArena) raises -> Int:
+    var b = VariantColumnBuilder()
+    var rows = _variant_rows()
+    for i in range(len(rows)):
+        b.append_json(rows[i])
+        if i == 2:
+            b.append_null()
+    return b^.finish(arena, "v")
+
+
+def test_variant_write_then_read() raises:
+    var arena = ArrayArena()
+    var col = _variant_batch(arena)
+    var w = ParquetWriter(WriterOptions())
+    w.write_batch(arena, [col])
+    var bytes = w^.finish()
+    var r = ParquetReader(bytes^)
+    ref el = r.meta.schema[1]
+    assert_true(Bool(el.logicalType.value().VARIANT))
+    assert_equal(
+        Int(
+            el.logicalType.value().VARIANT.value().specification_version.value()
+        ),
+        1,
+    )
+    var t = r.read_table()
+    ref b = t.batches[0]
+    var root = b.roots[0]
+    assert_equal(b.arena.nodes[root].type.extension, VARIANT_EXTENSION)
+    assert_equal(b.arena.nodes[root].length, 10)
+    var k = 0
+    var rows = _variant_rows()
+    for i in range(10):
+        var got = variant_json_at(b.arena, root, i)
+        if i == 3:
+            assert_false(Bool(got), "row 3 is null")
+            continue
+        var want = variant_from_json(rows[k])
+        assert_equal(
+            got.value(), Variant(Span(want[0]), Span(want[1])).to_json()
+        )
+        # The bytes are carried through untouched.
+        var pair = variant_bytes_at(b.arena, root, i).value().copy()
+        assert_true(pair[1] == want[1])
+        k += 1
+
+
+def test_variant_duckdb_shredded_round_trips_unshredded() raises:
+    """DuckDB's shredded file read, written back (unshredded) and read
+    again gives the same rows as DuckDB's unshredded file."""
+    var r = ParquetReader.open("tests/fixtures/variant/duckdb_shredded.parquet")
+    var t = r.read_table()
+    var w = ParquetWriter(WriterOptions())
+    for b in t.batches:
+        w.write_batch(b.arena, b.roots)
+    var bytes = w^.finish()
+    var r2 = ParquetReader(bytes^)
+    var again = r2.read_table()
+    var r3 = ParquetReader.open(
+        "tests/fixtures/variant/duckdb_unshredded.parquet"
+    )
+    var plain = r3.read_table()
+    ref x = again.batches[0]
+    ref y = plain.batches[0]
+    for c in range(1, 5):
+        for i in range(x.arena.nodes[x.roots[c]].length):
+            var gx = variant_json_at(x.arena, x.roots[c], i)
+            var gy = variant_json_at(y.arena, y.roots[c], i)
+            assert_equal(Bool(gx), Bool(gy))
+            if gx:
+                assert_equal(gx.value(), gy.value())
+
+
+def test_variant_statistics_are_not_bounds() raises:
+    """The writer's binary min/max for `metadata`/`value` are bounds of bytes,
+    so the reader never reports or prunes with them."""
+    var arena = ArrayArena()
+    var col = _variant_batch(arena)
+    var w = ParquetWriter(WriterOptions())
+    w.write_batch(arena, [col])
+    var bytes = w^.finish()
+    var r = ParquetReader(bytes^)
+    for leaf in range(2):
+        assert_true(r.schema.leaves[leaf].in_variant)
+        var st = r.statistics(0, leaf)
+        assert_false(st.has_min_max)
+        assert_true(st.has_null_count)
+    # A predicate no byte string satisfies prunes nothing on a Variant leaf.
+    var preds = List[Predicate]()
+    preds.append(
+        Predicate(
+            String("v.value"), OP_LT, ScalarValue.of_bytes(Span(List[UInt8]()))
+        )
+    )
+    assert_equal(r.prune_row_groups(preds), 1)
+    assert_equal(r.prune_pages(preds), 10)
+
+
+def test_variant_over_c_data_interface_and_ipc() raises:
+    var arena = ArrayArena()
+    var col = _variant_batch(arena)
+    var pair = exported_pair(arena, col)
+    var owned = ImportedArray(pair[0], pair[1])
+    var back = ArrayArena()
+    var got = import_c(back, pair[0], pair[1])
+    owned.release()
+    assert_equal(back.nodes[got].type.extension, VARIANT_EXTENSION)
+    assert_same_array(arena, col, back, got, "variant")
+    var batch = RecordBatch()
+    batch.arena = arena.copy()
+    batch.roots.append(col)
+    batch.num_rows = arena.nodes[col].length
+    var stream = write_ipc_stream([batch^])
+    var read = read_ipc_stream(Span(stream))
+    ref rb = read.batches[0]
+    assert_equal(rb.arena.nodes[rb.roots[0]].type.extension, VARIANT_EXTENSION)
+    assert_equal(
+        variant_json_at(rb.arena, rb.roots[0], 0).value(),
+        variant_json_at(arena, col, 0).value(),
+    )
+
+
+def test_variant_writer_refuses_bad_columns() raises:
+    # Malformed bytes in a row.
+    var arena = ArrayArena()
+    var b = VariantColumnBuilder()
+    b.append_json("1")
+    var col = b^.finish(arena, "v")
+    var value = arena.nodes[col].children[1]
+    arena.nodes[value].values[0] = 0x54  # primitive type id 21
+    var w = ParquetWriter(WriterOptions())
+    with assert_raises(contains="unknown primitive type id 21"):
+        w.write_batch(arena, [col])
+    # A shredded struct: unshred it first.
+    var r = ParquetReader.open("tests/fixtures/variant/duckdb_shredded.parquet")
+    var t = r.read_table()
+    ref tb = t.batches[0]
+    var arena2 = tb.arena.copy()
+    var unshredded = unshred_variant(arena2, tb.roots[1])
+    var w2 = ParquetWriter(WriterOptions())
+    w2.write_batch(arena2, [unshredded])
+    _ = w2^.finish()
+
+
+def test_variant_get_paths_and_types() raises:
+    var enc = variant_from_json('{"a": [10, {"b": "x"}], "c": 1.5}')
+    var v = Variant(Span(enc[0]), Span(enc[1]))
+    assert_equal(v.get("a[1].b").value().as_string(), "x")
+    assert_equal(v.get("a[0]").value().as_int(), 10)
+    assert_equal(v.get("a[0]").value().type_id(), VT_INT8)
+    assert_equal(v.get("c").value().as_double(), 1.5)
+    assert_false(Bool(v.get("a[2]")))
+    assert_false(Bool(v.get("zzz")))
+    assert_false(Bool(v.get("c.d")))
+    assert_equal(v.get("").value().num_elements(), 2)
+    with assert_raises(contains="bad array index"):
+        _ = v.get("a[x]")
+    assert_equal(v.field_name(0), "a")
+    with assert_raises(contains="not an integer"):
+        _ = v.get("c").value().as_int()
+
+
+def test_variant_builder_integers_take_the_smallest_width() raises:
+    var widths: List[Tuple[String, Int]] = [
+        ("0", VT_INT8),
+        ("-128", VT_INT8),
+        ("128", VT_INT16),
+        ("-32769", VT_INT32),
+        ("2147483648", VT_INT64),
+        ("-9223372036854775808", VT_INT64),
+    ]
+    for w in widths:
+        var enc = variant_from_json(w[0])
+        var v = Variant(Span(enc[0]), Span(enc[1]))
+        assert_equal(v.type_id(), w[1], w[0])
+        assert_equal(String(v.as_int()), w[0])
+    # Past int64 an integer is a double.
+    var big = variant_from_json("9223372036854775808")
+    assert_equal(Variant(Span(big[0]), Span(big[1])).type_name(), "double")
+
+
+def test_variant_builder_objects() raises:
+    var enc = variant_from_json('{"b": 1, "a": {"b": 2, "c": 3}}')
+    var v = Variant(Span(enc[0]), Span(enc[1]))
+    v.validate()
+    # Fields come out sorted by name; keys shared across objects once.
+    assert_equal(v.to_json(), '{"a":{"b":2,"c":3},"b":1}')
+    var meta = VariantMetadata(Span(enc[0]))
+    assert_equal(meta.dict_size, 3)
+    with assert_raises(contains="appears twice"):
+        _ = variant_from_json('{"a": 1, "a": 2}')
+    with assert_raises(contains="trailing characters"):
+        _ = variant_from_json("1 2")
+    with assert_raises(contains="unpaired surrogate"):
+        _ = variant_from_json('"\\ud83d"')
+    # Typed values through the builder: a decimal, a date, a timestamp.
+    var b = VariantBuilder()
+    var d = List[UInt8]()
+    encode_decimal(d, Int128(-12345), 3)
+    var day = List[UInt8]()
+    encode_date(day, -1)
+    var ts = List[UInt8]()
+    encode_timestamp(ts, -1, utc=True)
+    var arr = List[UInt8]()
+    encode_array(arr, [d^, day^, ts^])
+    var out = List[UInt8]()
+    b.object(out, ["typed"], [arr^])
+    var meta2 = b.metadata()
+    var tv = Variant(Span(meta2), Span(out))
+    tv.validate()
+    assert_equal(
+        tv.to_json(),
+        '{"typed":[-12.345,"1969-12-31","1969-12-31T23:59:59.999999+00:00"]}',
+    )
+
+
+def test_variant_wide_objects_and_arrays() raises:
+    """Past 255 elements the count takes 4 bytes; past 255 keys the field ids
+    take 2; past 255 bytes of data the offsets take 2."""
+    var text = String("{")
+    for i in range(300):
+        if i:
+            text += ","
+        text += String('"k', i, '":[', i, "]")
+    text += "}"
+    var enc = variant_from_json(text)
+    var v = Variant(Span(enc[0]), Span(enc[1]))
+    v.validate()
+    assert_equal(v.num_elements(), 300)
+    assert_equal(v.get("k299[0]").value().as_int(), 299)
+    assert_equal(
+        (Int(v.value[0]) >> 2) & 0x1F, 0x15
+    )  # large, 2-byte ids/offsets
+
+
+# ── malformed Variant bytes ────────────────────────────────────────────────
+
+
+def _bytes(var values: List[Int]) -> List[UInt8]:
+    var out = List[UInt8]()
+    for v in values:
+        out.append(UInt8(v))
+    return out^
+
+
+def test_variant_truncated_metadata_raises() raises:
+    var v = _bytes([0x00])
+    var bads: List[List[Int]] = [
+        List[Int](),
+        [0x01],  # no dictionary size
+        [0x01, 0x02, 0x00],  # 2 keys but one offset
+        [0x02, 0x00, 0x00],  # version 2
+        [0xC1, 0x01, 0x00],  # 4-byte sizes, but 2 bytes of size
+    ]
+    for bad in bads:
+        var m = _bytes(bad.copy())
+        with assert_raises():
+            _ = VariantMetadata(Span(m))
+        with assert_raises():
+            validate_variant(Span(m), Span(v))
+
+
+def test_variant_offsets_out_of_range_raise() raises:
+    var empty = _bytes([0x01, 0x00, 0x00])
+    # Metadata: a key whose offset runs past the strings.
+    with assert_raises(contains="metadata strings"):
+        _ = VariantMetadata(Span(_bytes([0x01, 0x01, 0x00, 0x05, 0x61])))
+    # Metadata: offsets that go backwards.
+    with assert_raises(contains="goes backwards"):
+        _ = VariantMetadata(
+            Span(_bytes([0x01, 0x02, 0x00, 0x02, 0x01, 0x61, 0x62]))
+        )
+    # An array whose last offset is past the end of the value.
+    var arr = _bytes([0x03, 0x01, 0x00, 0xC8, 0x00])
+    with assert_raises(contains="an object or array"):
+        _ = Variant(Span(empty), Span(arr))
+    # An array whose element starts past its data.
+    var arr2 = _bytes([0x03, 0x02, 0x00, 0x05, 0x01, 0x00])
+    var v2 = Variant(Span(empty), Span(arr2))
+    with assert_raises(contains="past the"):
+        _ = v2.element(1)
+    with assert_raises():
+        v2.validate()
+    # A string whose length is past the value.
+    with assert_raises(contains="a value"):
+        _ = Variant(
+            Span(empty), Span(_bytes([0x40, 0x64, 0x00, 0x00, 0x00, 0x61]))
+        )
+    # A short string cut short.
+    with assert_raises():
+        _ = Variant(Span(empty), Span(_bytes([0x15, 0x61])))
+    # An element count far past the bytes there are.
+    with assert_raises():
+        _ = Variant(
+            Span(empty), Span(_bytes([0x0B, 0xFF, 0xFF, 0xFF, 0x7F, 0x00]))
+        )
+
+
+def test_variant_field_id_past_the_dictionary_raises() raises:
+    var meta = _bytes([0x11, 0x01, 0x00, 0x01, 0x61])  # sorted, key "a"
+    var obj = _bytes([0x02, 0x01, 0x03, 0x00, 0x01, 0x00])  # field id 3
+    var v = Variant(Span(meta), Span(obj))  # the header itself is fine
+    with assert_raises(contains="past the metadata dictionary"):
+        v.validate()
+    with assert_raises(contains="past the metadata dictionary"):
+        _ = v.to_json()
+    with assert_raises(contains="past the metadata dictionary"):
+        _ = v.field("a")
+    var good = _bytes([0x02, 0x01, 0x00, 0x00, 0x01, 0x00])
+    assert_equal(Variant(Span(meta), Span(good)).to_json(), '{"a":null}')
+
+
+def test_variant_unknown_primitive_type_raises() raises:
+    var meta = _bytes([0x01, 0x00, 0x00])
+    with assert_raises(contains="unknown primitive type id 21"):
+        _ = Variant(Span(meta), Span(_bytes([21 << 2])))
+    with assert_raises(contains="unknown primitive type id 63"):
+        _ = Variant(Span(meta), Span(_bytes([63 << 2, 0, 0, 0, 0])))
+    # Inside an array, found by validate().
+    var arr = _bytes([0x03, 0x01, 0x00, 0x01, 21 << 2])
+    with assert_raises(contains="unknown primitive type id 21"):
+        validate_variant(Span(meta), Span(arr))
+    # Not UTF-8.
+    with assert_raises(contains="not valid UTF-8"):
+        validate_variant(Span(meta), Span(_bytes([0x05, 0xFF])))
+    # Decimal scale past 38.
+    with assert_raises(contains="scale"):
+        validate_variant(Span(meta), Span(_bytes([0x20, 39, 1, 0, 0, 0])))
+    # Object fields out of order.
+    var m2 = _bytes([0x01, 0x02, 0x00, 0x01, 0x02, 0x62, 0x61])  # "b", "a"
+    var obj = _bytes([0x02, 0x02, 0x00, 0x01, 0x00, 0x01, 0x02, 0x00, 0x00])
+    with assert_raises(contains="out of order"):
+        validate_variant(Span(m2), Span(obj))
+    # Trailing bytes after the value.
+    with assert_raises(contains="trailing"):
+        validate_variant(Span(meta), Span(_bytes([0x00, 0x00])))
+
+
+def test_variant_absurd_nesting_raises() raises:
+    var meta = _bytes([0x01, 0x00, 0x00])
+    var v = List[UInt8]()
+    encode_null(v)
+    for _ in range(MAX_VARIANT_DEPTH + 10):
+        var outer = List[UInt8]()
+        encode_array(outer, [v^])
+        v = outer^
+    var x = Variant(Span(meta), Span(v))
+    with assert_raises(contains="nested deeper"):
+        x.validate()
+    with assert_raises(contains="nested deeper"):
+        _ = x.to_json()
+    var text = String()
+    for _ in range(MAX_VARIANT_DEPTH + 10):
+        text += "["
+    with assert_raises(contains="nested too deeply"):
+        _ = variant_from_json(text)
 
 
 def main() raises:

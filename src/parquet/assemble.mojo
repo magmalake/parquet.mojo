@@ -46,6 +46,8 @@ from parquet.encoding import (
 )
 from parquet.page import ColumnData, copy_mask_bits
 from parquet.schema import LeafColumn, ParquetSchema
+from parquet.variant import VARIANT_EXTENSION
+from parquet.variant_arrow import replace_with_unshredded
 from std.memory import unsafe_memcpy
 from thrift import Type
 
@@ -134,6 +136,10 @@ def build_field(
             s, fi, require_def, chunks, slices, arena, lf, include
         )
     if kind == AT_STRUCT:
+        if s.fields[fi].type.extension == VARIANT_EXTENSION:
+            return _build_variant(
+                s, fi, require_def, chunks, slices, arena, lf, include
+            )
         return _build_struct(
             s, fi, require_def, chunks, slices, arena, lf, include
         )
@@ -646,6 +652,43 @@ def _build_struct(
             )
     out.children = kids^
     return arena.add(out^)
+
+
+def _has_child(s: ParquetSchema, fi: Int, name: StringSpan) -> Bool:
+    ref kids = s.fields[fi].children
+    for k in range(len(kids)):
+        if s.fields[kids[k]].name == name:
+            return True
+    return False
+
+
+# Inlined for the reason given above `_build_struct`.
+@always_inline
+def _build_variant(
+    s: ParquetSchema,
+    fi: Int,
+    require_def: Int,
+    chunks: List[ColumnData],
+    slices: List[LeafSlice],
+    mut arena: ArrayArena,
+    lf: Int,
+    include: List[Bool],
+) raises -> Int:
+    """A Variant group: the struct of its children, and if it is shredded,
+    that struct put back together into a plain `metadata`/`value` pair.
+
+    The reader always selects a Variant group whole (see
+    `ParquetReader.select_fields`), so every child is here to rebuild from.
+    """
+    if not _has_child(s, fi, "typed_value"):
+        return _build_struct(
+            s, fi, require_def, chunks, slices, arena, lf, include
+        )
+    var mark = len(arena.nodes)
+    var built = _build_struct(
+        s, fi, require_def, chunks, slices, arena, lf, List[Bool]()
+    )
+    return replace_with_unshredded(arena, built, mark)
 
 
 # Inlined for the reason given above `_build_struct`.

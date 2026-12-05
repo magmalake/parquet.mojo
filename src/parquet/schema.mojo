@@ -47,6 +47,7 @@ from arrow_mlake.arrow import (
     at_fixed,
     at_timestamp,
 )
+from parquet.variant import VARIANT_EXTENSION
 from thrift import ConvertedType, SchemaElement, Type
 
 comptime REP_REQUIRED = 0
@@ -127,6 +128,9 @@ struct LeafColumn(Copyable, Defaultable, Movable):
     """The `ConvertedType`, or -1."""
     var scale: Int
     var precision: Int
+    var in_variant: Bool
+    """Part of a Variant group: its statistics are bounds of encoded bytes,
+    not of any value the Variant holds, and are never used to prune."""
 
     def __init__(out self):
         self.node = 0
@@ -140,6 +144,7 @@ struct LeafColumn(Copyable, Defaultable, Movable):
         self.converted = -1
         self.scale = 0
         self.precision = 0
+        self.in_variant = False
 
     def __init__(out self, *, copy: Self):
         self.node = copy.node
@@ -153,6 +158,7 @@ struct LeafColumn(Copyable, Defaultable, Movable):
         self.converted = copy.converted
         self.scale = copy.scale
         self.precision = copy.precision
+        self.in_variant = copy.in_variant
 
     def __init__(out self, *, deinit move: Self):
         self.node = move.node
@@ -166,6 +172,7 @@ struct LeafColumn(Copyable, Defaultable, Movable):
         self.converted = move.converted
         self.scale = move.scale
         self.precision = move.precision
+        self.in_variant = move.in_variant
 
     def dotted(self) -> String:
         var out = String()
@@ -572,6 +579,53 @@ def _is_map_group(
     )
 
 
+def _is_variant_group(
+    s: ParquetSchema, elements: List[SchemaElement], n: Int
+) -> Bool:
+    """Whether group `n` is annotated `VARIANT` *and* has the shape the spec
+    gives it: a binary `metadata`, a binary `value` and/or a `typed_value`,
+    nothing else, none of them repeated.
+
+    A group that carries the annotation but not the shape is read the way a
+    reader that predates the annotation would read it — as a plain struct —
+    rather than refused.
+    """
+    ref el = elements[s.nodes[n].elem]
+    if not el.logicalType or not el.logicalType.value().VARIANT:
+        return False
+    var has_meta = False
+    var has_value = False
+    var has_typed = False
+    for c in s.nodes[n].children:
+        ref cn = s.nodes[c]
+        if cn.repetition == REP_REPEATED:
+            return False
+        if cn.name == "metadata" or cn.name == "value":
+            if not cn.is_leaf:
+                return False
+            ref ce = elements[cn.elem]
+            if not ce.type_ or ce.type_.value().value != Type.BYTE_ARRAY.value:
+                return False
+            if cn.name == "metadata":
+                has_meta = True
+            else:
+                has_value = True
+        elif cn.name == "typed_value":
+            has_typed = True
+        else:
+            return False
+    return has_meta and (has_value or has_typed)
+
+
+def _mark_in_variant(mut s: ParquetSchema, n: Int):
+    if s.nodes[n].is_leaf:
+        s.leaves[s.nodes[n].leaf].in_variant = True
+        return
+    var kids = s.nodes[n].children.copy()
+    for c in kids:
+        _mark_in_variant(s, c)
+
+
 def _make_field(
     mut s: ParquetSchema,
     elements: List[SchemaElement],
@@ -698,6 +752,13 @@ def _make_field(
         return len(s.fields) - 1
 
     f.type = at(AT_STRUCT)
+    if _is_variant_group(s, elements, n):
+        # The Arrow canonical extension for Variant: the struct of the
+        # group's own children, named so that it survives the C Data
+        # Interface and IPC. A shredded group's `typed_value` is folded back
+        # into `value` when the column is assembled.
+        f.type.extension = String(VARIANT_EXTENSION)
+        _mark_in_variant(s, n)
     f.nullable = rep == REP_OPTIONAL
     var kids = List[Int]()
     for c in children:

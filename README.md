@@ -46,6 +46,10 @@ for i in range(len(ids[0])):
   `ArrayData` or a `RecordBatch`.
 * **Writes Parquet** back out — `PLAIN` and `RLE_DICTIONARY`, all the codecs,
   statistics, field ids and a page index — and pyarrow reads what it writes.
+* **Reads and writes Variant**, the semi-structured type of Parquet and
+  Iceberg v3: shredded columns are reassembled on read, and `parquet.variant`
+  decodes, inspects, renders and builds the binary encoding (see
+  [Variant](#variant)).
 
 ## Install
 
@@ -291,12 +295,13 @@ $ parquet-mojo meta tests/fixtures/pageindex.parquet
 | `List` | `list` | 3-level, and the 2-level backward-compatibility rules |
 | `Map` / `MapKeyValue` | `map` | as `list<struct<key, value>>` |
 | group | `struct` | |
+| `Variant` group | `struct<metadata: binary, value: binary>` + `arrow.parquet.variant` | shredded groups are unshredded on read; see [Variant](#variant) |
 | repeated primitive / repeated group | `list<T>` / `list<struct>` | |
 
 `ConvertedType` is honoured wherever `LogicalType` is absent, which is what
 files written before Parquet 2.4 have.
 
-**Not mapped:** `Interval`, `Variant`, `Geometry`, `Geography` and `Unknown`
+**Not mapped:** `Interval`, `Geometry`, `Geography` and `Unknown`
 fall back to their physical type rather than raising, so a file that uses one
 still reads. Large (64-bit offset) Arrow types are never produced: Parquet does
 not record the distinction, so a pyarrow `large_string` column comes back as
@@ -349,6 +354,78 @@ var r = ParquetReader[AllCodecs].open("part-0.parquet")
 A reader on `DefaultCodecs` that meets one of the four FFI codecs raises a
 message naming it and pointing at `AllCodecs`; every other column of the same
 file still reads.
+
+## Variant
+
+A group annotated `VARIANT` reads as an Arrow struct of a binary `metadata`
+and a binary `value`, carrying the canonical extension name
+`arrow.parquet.variant` — over the C Data Interface and IPC too. Readers that
+do not know the extension see a plain struct of two binaries. A group with the
+annotation but not the Variant shape (say, an extra child) reads as a plain
+struct, as it would without the annotation.
+
+**Shredded columns are reassembled.** When the writer moved part of the value
+into a `typed_value` subtree, the reader puts it back: every row comes out as
+the `metadata`/`value` pair it would have had unshredded, so callers never see
+`typed_value`. Partially shredded objects, arrays, nested shredding and every
+typed type the spec allows are handled; a file that breaks the shredding rules
+(a field both shredded and in `value`, a `typed_value` of a type the spec does
+not allow, a non-object `value` beside a shredded object) raises with the
+column and the row named. Projecting a Variant column or any leaf in it reads
+the whole group.
+
+**No pruning.** The `metadata`/`value` leaves' statistics are bounds on
+encoded bytes, not on the values, so `statistics()` reports none for them and
+predicates on them never skip a row group or a page.
+
+**Writing.** Hand the writer a struct with the extension and exactly a
+non-nullable binary `metadata` and a binary `value`, and it writes the
+`VARIANT` annotation (specification version 1). Every row is validated on the
+way out. `VariantColumnBuilder` builds such a column from encoded pairs or
+from JSON text. Shredding on write is not implemented: columns are written
+unshredded, and a struct with a `typed_value` is refused.
+
+```mojo
+from parquet.variant import Variant, variant_from_json
+from parquet.variant_arrow import VariantColumnBuilder, variant_bytes_at
+
+var b = VariantColumnBuilder()
+b.append_json('{"id": 1, "tags": ["x", "y"]}')
+b.append_null()
+var col = b^.finish(arena, "v")          # struct + arrow.parquet.variant
+
+var pair = variant_bytes_at(arena, col, 0).value().copy()
+var v = Variant(Span(pair[0]), Span(pair[1]))
+v.get("tags[1]").value().as_string()     # "y"
+v.to_json()                              # {"id":1,"tags":["x","y"]}
+```
+
+`parquet.variant` is the binary codec, bounds-checked throughout — malformed
+bytes raise, never read past the buffer:
+
+* `VariantMetadata` — the dictionary: version, sorted flag, `key(i)`,
+  `find(name)` (binary search when sorted);
+* `Variant` — `type_name()`, `is_null`/`is_object`/`is_array`, typed getters
+  for every primitive (`as_int`, `as_double`, `decimal_unscaled` +
+  `decimal_scale`, `as_date`, `as_timestamp`, `as_uuid`, …), `field(name)`,
+  `element(i)`, `get("a.b[2]")`, `validate()` (depth, UTF-8, key order and
+  uniqueness) and `to_json()`;
+* encoders — `encode_int` picks the smallest width, and decimals, dates,
+  times, timestamps (µs or ns, UTC or not), binary and UUIDs have their own
+  typed calls; `VariantBuilder` assembles objects against one dictionary, and
+  `variant_from_json` turns JSON text into a metadata/value pair.
+
+Verified against implementations this repository did not write:
+
+| what | oracle |
+|---|---|
+| decoding every primitive, string, object and array case, and the encoders writing those exact bytes | Apache parquet-testing `variant/` (`data_dictionary.json` and the binary files) |
+| unshredding: 129 valid cases byte-for-byte, 6 the spec says must fail raise, 2 marked invalid refused | Apache parquet-testing `shredded_variant/` (Iceberg's shredding cases) |
+| reading DuckDB's shredded and unshredded files: 72 values each | DuckDB 2.0.1 — its own `variant_typeof` and JSON, captured in `duckdb.expected.json` |
+| what we write: the annotation, and DuckDB reading the same values back | pyarrow 25 (schema shows `Variant(1)`, bytes unchanged), DuckDB 2.0.1 (`pixi run verify-written`) |
+
+pyarrow 25 has no Variant type, so it is the oracle for the annotation and the
+bytes only, never for the values.
 
 ## For Iceberg
 
@@ -492,6 +569,9 @@ Beyond value parity the suite covers:
 - the writer: every fixture through write → read → the original oracle, at
   four different option sets, and the schema shape, field ids, statistics,
   split offsets, page index and key/value metadata of what it wrote;
+- **Variant**: see [Variant](#variant) for the oracles, plus truncated
+  metadata, offsets out of range, a field id past the dictionary, an unknown
+  primitive type id and nesting past the 512-level limit — each must raise;
 - **hostile input**: an empty file, a 7-byte file, bad leading and trailing
   magic, every one of 23 truncations of a real file, a flipped byte inside a
   checksummed page, eleven single-byte corruptions of a page header, a
@@ -506,10 +586,10 @@ structs straight to `pyarrow.Array._import_from_c`, and asserts the imported
 array equals what pyarrow itself reads from the same file — then drops it, so
 pyarrow calls our `release` callback.
 
-**53 columns across 10 fixtures** — flat primitives, decimals over all three
+**58 columns across 11 fixtures** — flat primitives, decimals over all three
 physical layouts, `INT96` timestamps, `UUID` and `Json` extension types,
 `halffloat`, lists, lists of lists, maps, structs, lists of structs, an
-all-null file and a legacy list file — import into pyarrow and compare equal.
+all-null file, a legacy list file and Variant columns — import into pyarrow and compare equal.
 
 ### The C Data Interface inbound, verified against pyarrow
 
@@ -526,8 +606,10 @@ it got back what it sent.
 `tests/fixtures/PROVENANCE.md` lists all 24 with their size, row count and what
 each covers, and `tests/fixtures/iceberg/PROVENANCE.md` says where each of the
 nine Iceberg data files came from and what it is worth testing against. The
-whole directory including the oracles is under 2 MB. Regenerate the pyarrow
-half with `pixi run fixtures` (needs `uv`); the Iceberg files are copied
+whole directory including the oracles is under 4 MB. Regenerate the pyarrow
+half with `pixi run fixtures` and the DuckDB Variant files with
+`pixi run variant-fixtures` (both need `uv`); the Iceberg files and Apache
+parquet-testing's Variant files (`parquet-testing/PROVENANCE.md`) are copied
 verbatim and are not regenerated.
 
 ## Performance
@@ -891,9 +973,12 @@ result against the *original* pyarrow oracle, value by value.
 | `pixi run cli schema f.parquet` | build and run the CLI |
 | `pixi run verify-c` | import the C Data Interface export into pyarrow |
 | `pixi run verify-c-import` | have pyarrow produce arrays and a stream, and import them |
-| `pixi run verify-written` | write every fixture back out and have pyarrow read it |
+| `pixi run verify-written` | write every fixture back out and have pyarrow read it, and DuckDB the Variant ones |
 | `pixi run fixtures` | regenerate the fixtures and their oracles |
+| `pixi run variant-fixtures` | regenerate the DuckDB Variant fixtures |
 
 ## License
 
-Apache-2.0. Fixtures are generated by pyarrow and carry no third-party code.
+Apache-2.0. Fixtures are generated by pyarrow and DuckDB and carry no
+third-party code, except `tests/fixtures/parquet-testing/`, copied from Apache
+parquet-testing under the same licence.

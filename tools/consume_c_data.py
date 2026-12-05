@@ -37,6 +37,9 @@ CASES = [
     ("tests/fixtures/decimal_int.parquet", None),
     ("tests/fixtures/allnull.parquet", None),
     ("tests/fixtures/legacy_list.parquet", None),
+    # A Variant column is a struct of two binaries carrying the extension
+    # name, which pyarrow 25 has no type for: it imports the storage struct.
+    ("tests/fixtures/variant/duckdb_unshredded.parquet", None),
 ]
 
 lib = ctypes.CDLL(LIB)
