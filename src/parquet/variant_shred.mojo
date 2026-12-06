@@ -34,6 +34,12 @@ on the way back:
 * an integer is shredded into any integer column it fits (an int8 `1` into
   an `int64` column), as the Variant spec counts int8 to int64 as one exact
   numeric type; it reads back in the column's width;
+* a decimal — decimal4, decimal8 or decimal16 — is shredded into any
+  decimal column of the same scale whose precision holds its unscaled value
+  (a decimal4 `1.25` into `decimal128(20, 2)`, a decimal16 `1.25` into
+  `decimal128(5, 2)`); it reads back in the width the column's precision
+  gives: decimal4 up to 9, decimal8 up to 18, decimal16 above. A decimal of
+  another scale is not rescaled; it stays in `value`;
 * a string is read back as a short string when it is under 64 bytes.
 
 Everything else — and every value left in `value` — reads back byte for
@@ -116,10 +122,10 @@ def shreddable_type(t: ArrowType) -> Bool:
 
     `bool`, `int8`…`int64`, `float32`, `float64`, `date32`, `time64[us]`,
     `timestamp[us|ns]` with no time zone or `UTC`, `binary`, `utf8`, a
-    16-byte `arrow.uuid` and `decimal128` with precision 19 to 38. A smaller
-    decimal is refused because the writer stores every `decimal128` as a
-    16-byte fixed-length array, and the spec wants decimal4 and decimal8 in
-    INT32 and INT64.
+    16-byte `arrow.uuid` and `decimal128` with precision 1 to 38. The writer
+    stores a shredded decimal of precision up to 9 as `INT32` and up to 18 as
+    `INT64`, the spec's columns for decimal4 and decimal8, and a wider one as
+    a 16-byte fixed-length array.
     """
     var id = t.id
     if (
@@ -144,7 +150,7 @@ def shreddable_type(t: ArrowType) -> Bool:
         )
     if id == AT_DECIMAL128:
         return (
-            t.precision >= 19
+            t.precision >= 1
             and t.precision <= 38
             and t.scale >= 0
             and t.scale <= t.precision

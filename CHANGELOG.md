@@ -14,6 +14,7 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 - Reads and writes the Variant type (shredded columns unshredded on read), with a codec in `parquet.variant`.
 - Writes shredded Variant columns: `parquet.variant_shred.shred_variant` with a `VariantShredding` shape.
+- Shreds Variant decimals into columns of any precision, stored as INT32 up to 9 digits and INT64 up to 18; `WriterOptions.store_decimal_as_integer` does the same for plain decimal columns.
 
 ## [0.15.3] - 2026-12-02
 

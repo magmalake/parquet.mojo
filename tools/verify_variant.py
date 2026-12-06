@@ -8,10 +8,12 @@
   back by our writer;
 * `builder.parquet` — a `src` column of JSON text and a `v` column our
   Variant builder encoded from it;
-* `shredded_objects.parquet`, `shredded_types.parquet` — Variant columns
-  our writer shredded (objects with nested fields and arrays; one column per
-  shreddable primitive type), each beside a `_plain` twin holding the same
-  rows unshredded.
+* `shredded_objects.parquet`, `shredded_types.parquet`,
+  `shredded_decimals.parquet` — Variant columns our writer shredded (objects
+  with nested fields and arrays; one column per shreddable primitive type;
+  decimal4, decimal8 and decimal16 values in decimal columns of precision 9,
+  18, 38 and 5), each beside a `_plain` twin holding the same rows
+  unshredded.
 
 Checked here:
 
@@ -29,6 +31,7 @@ Checked here:
     python tools/verify_variant.py
 """
 
+import decimal
 import json
 import sys
 
@@ -129,6 +132,7 @@ def decimal_scale_only(row):
 SHREDDED = {
     "shredded_objects": ["v"],
     "shredded_types": [f"t{i}" for i in range(15)],
+    "shredded_decimals": ["d9", "d18", "d38", "d5"],
 }
 for name, cols in SHREDDED.items():
     ours = f"{WRITTEN}/{name}.parquet"
@@ -194,6 +198,36 @@ for i in range(15):
             f"shredded_types.t{i}: typed rows {present(col.field('typed_value'))}, "
             f"value rows {present(col.field('value'))}"
         )
+    else:
+        checked += 1
+
+# Decimals: the physical type the shredding spec gives each precision, and
+# which rows went to `typed_value` — the scale-2 values whose digits fit.
+DECIMAL_ROWS = [
+    ("1.23", 2), ("-9999999.99", 2), ("10000000.00", 2),
+    ("-9999999999999999.99", 2), ("1.25", 2), ("10000000000000000.00", 2),
+    ("1000000000000000000.01", 2), ("1.234", 3), ("1.234", 3), ("0.00", 2),
+]
+dec_file = f"{WRITTEN}/shredded_decimals.parquet"
+dec_schema = pq.ParquetFile(dec_file).schema
+dec_table = pq.read_table(dec_file)
+for p, physical in ((9, "INT32"), (18, "INT64"), (38, "FIXED_LEN_BYTE_ARRAY"), (5, "INT32")):
+    col = f"d{p}"
+    leaf = next(c for c in dec_schema if c.path == f"{col}.typed_value")
+    if leaf.physical_type != physical or leaf.logical_type.type != "DECIMAL":
+        failures.append(
+            f"shredded_decimals.{col}: typed_value is {leaf.physical_type} "
+            f"{leaf.logical_type}, want {physical} DECIMAL"
+        )
+    want = []
+    for text, scale in DECIMAL_ROWS:
+        d = decimal.Decimal(text)
+        digits = len(d.as_tuple().digits) if d != 0 else 1
+        want.append(d if scale == 2 and digits <= p else None)
+    want += [None, None]
+    got = dec_table.column(col).combine_chunks().field("typed_value").to_pylist()
+    if got != want:
+        failures.append(f"shredded_decimals.{col}: typed_value {got}, want {want}")
     else:
         checked += 1
 
