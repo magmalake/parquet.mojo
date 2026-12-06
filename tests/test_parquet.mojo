@@ -29,6 +29,7 @@ from carrow_check import (
 )
 from oracle import canon_value, decimal_string, double_bits, hex_of, load_oracle
 from parity import check_fixture, check_path, check_table
+from arrow_mlake.arrow import bit_set
 from arrow_mlake.ipc import read_ipc_stream, write_ipc_stream
 from variant_check import (
     case_bytes,
@@ -38,6 +39,7 @@ from variant_check import (
 )
 from parquet import (
     AT_BINARY,
+    AT_BOOL,
     AT_DATE32,
     AT_DECIMAL128,
     AT_FIXED_SIZE_BINARY,
@@ -150,10 +152,12 @@ from parquet.variant import (
 )
 from parquet.variant_arrow import (
     VariantColumnBuilder,
+    child_named,
     unshred_variant,
     variant_bytes_at,
     variant_json_at,
 )
+from parquet.variant_shred import VariantShredding, shred_variant
 from std.memory import bitcast
 from std.os import remove
 from std.testing import (
@@ -4633,7 +4637,7 @@ def test_variant_writer_refuses_bad_columns() raises:
     var w = ParquetWriter(WriterOptions())
     with assert_raises(contains="unknown primitive type id 21"):
         w.write_batch(arena, [col])
-    # A shredded struct: unshred it first.
+    # A shredded struct as the reader's arena holds it, unshredded first.
     var r = ParquetReader.open("tests/fixtures/variant/duckdb_shredded.parquet")
     var t = r.read_table()
     ref tb = t.batches[0]
@@ -4856,6 +4860,310 @@ def test_variant_absurd_nesting_raises() raises:
         text += "["
     with assert_raises(contains="nested too deeply"):
         _ = variant_from_json(text)
+
+
+# ── shredded Variant on write ──────────────────────────────────────────────
+
+
+def _prim(id: Int) raises -> VariantShredding:
+    return VariantShredding.primitive(ArrowType(id))
+
+
+def _shred_rows_json() -> List[String]:
+    """Rows for the object shredding test; "" stands for a null row."""
+    return [
+        '{"a":1,"b":"x","c":{"x":1.5,"y":"q"},"t":["p","q"]}',
+        '{"a":2,"b":"y","z":true}',
+        '{"a":"not int","b":7,"c":{"x":"nope","w":1},"t":"not an array"}',
+        '{"a":null,"b":null}',
+        '{"t":["s",null,5,{"k":1},["n"]]}',
+        '{"c":[1,2],"t":[]}',
+        "{}",
+        '"a string"',
+        "[1,2]",
+        "null",
+        "",
+        '{"a":300,"c":{}}',
+        '{"c":{"x":2.5,"y":"r","w":{"deep":[1]}},"t":["only"]}',
+    ]
+
+
+def _json_column(mut arena: ArrayArena, rows: List[String]) raises -> Int:
+    var b = VariantColumnBuilder()
+    for row in rows:
+        if row.byte_length() == 0:
+            b.append_null()
+        else:
+            b.append_json(row)
+    return b^.finish(arena, "v")
+
+
+def _object_shape() raises -> VariantShredding:
+    """a: int8, b: string, c: {x: double, y: string}, t: [string]."""
+    var c = VariantShredding.object(
+        ["x", "y"], [_prim(AT_FLOAT64), _prim(AT_UTF8)]
+    )
+    return VariantShredding.object(
+        ["a", "b", "c", "t"],
+        [
+            _prim(AT_INT8),
+            _prim(AT_UTF8),
+            c^,
+            VariantShredding.array(_prim(AT_UTF8)),
+        ],
+    )
+
+
+def _write_one(arena: ArrayArena, col: Int) raises -> ParquetReader[]:
+    var w = ParquetWriter(WriterOptions())
+    w.write_batch(arena, [col])
+    var bytes = w^.finish()
+    return ParquetReader(bytes^)
+
+
+def _assert_same_rows(a: ArrayArena, ca: Int, b: ArrayArena, cb: Int) raises:
+    """Every row of plain Variant columns `ca` and `cb`: null in both, or the
+    same metadata and value bytes."""
+    assert_equal(a.nodes[ca].length, b.nodes[cb].length)
+    for i in range(a.nodes[ca].length):
+        var x = variant_bytes_at(a, ca, i)
+        var y = variant_bytes_at(b, cb, i)
+        assert_equal(Bool(x), Bool(y), String("row ", i, " null in one only"))
+        if not x:
+            continue
+        ref px = x.value()
+        ref py = y.value()
+        assert_true(px[0] == py[0], String("row ", i, ": metadata differs"))
+        assert_true(
+            px[1] == py[1],
+            String(
+                "row ",
+                i,
+                ": ",
+                Variant(Span(px[0]), Span(px[1])).to_json(),
+                " came back as ",
+                Variant(Span(py[0]), Span(py[1])).to_json(),
+            ),
+        )
+
+
+def _nulls(r: ParquetReader[], path: StringSpan) raises -> Int:
+    var leaf = r.schema.leaf_by_path(path)
+    assert_true(leaf >= 0, String("no leaf ", path))
+    return Int(r.statistics(0, leaf).null_count)
+
+
+def test_variant_shred_objects_round_trip() raises:
+    """Objects shredded into fields, nested objects and an array: every row
+    reads back byte for byte, and the values went where the spec says."""
+    var arena = ArrayArena()
+    var rows = _shred_rows_json()
+    var col = _json_column(arena, rows)
+    var shredded = shred_variant(arena, col, _object_shape())
+    ref s = arena.nodes[shredded]
+    assert_equal(s.type.extension, VARIANT_EXTENSION)
+    assert_equal(len(s.children), 3)
+    var r = _write_one(arena, shredded)
+    var t = r.read_table()
+    ref b = t.batches[0]
+    _assert_same_rows(arena, col, b.arena, b.roots[0])
+    # 13 rows. The top `value` holds the rows that are not objects (the
+    # string, the array, the Variant null) and row 1's unshredded `z`.
+    assert_equal(_nulls(r, "v.value"), 13 - 4)
+    # Objects are rows 0-6, 11, 12: `typed_value` is null for the rest.
+    assert_equal(_nulls(r, "v.typed_value.a.typed_value"), 13 - 2)
+    # `a`: "not int", null (as 00) and 300 (no int8) stay in its `value`.
+    assert_equal(_nulls(r, "v.typed_value.a.value"), 13 - 3)
+    assert_equal(_nulls(r, "v.typed_value.b.typed_value"), 13 - 2)
+    assert_equal(_nulls(r, "v.typed_value.c.typed_value.x.typed_value"), 13 - 2)
+    # `c` is an object in rows 0, 2, 11, 12; its `w` stays in c's `value`.
+    assert_equal(_nulls(r, "v.typed_value.c.value"), 13 - 3)
+    # Array elements: 2 + 5 + 1 of them; strings are typed, the null, 5,
+    # the object and the inner array are Variant-encoded in `value`.
+    var el = "v.typed_value.t.typed_value.list.element."
+    var leaf = r.schema.leaf_by_path(String(el, "typed_value"))
+    assert_true(leaf >= 0)
+    assert_equal(r.schema.leaves[leaf].max_rep, 1)
+    assert_true(r.schema.leaves[leaf].in_variant)
+
+
+def test_variant_shred_integers_take_the_column_width() raises:
+    """An integer of any width that fits the column is shredded and reads
+    back in the column's width, the same number; one that does not fit
+    stays in `value` untouched."""
+    var arena = ArrayArena()
+    var col = _json_column(arena, ["1", "-300", "5000000000", "2.5", ""])
+    var shredded = shred_variant(arena, col, _prim(AT_INT32))
+    var r = _write_one(arena, shredded)
+    assert_equal(_nulls(r, "v.typed_value"), 3)
+    assert_equal(_nulls(r, "v.value"), 3)
+    var t = r.read_table()
+    ref b = t.batches[0]
+    var want: List[Int64] = [1, -300]
+    for i in range(2):
+        var got = variant_bytes_at(b.arena, b.roots[0], i).value().copy()
+        var v = Variant(Span(got[0]), Span(got[1]))
+        assert_equal(v.type_id(), VT_INT32)
+        assert_equal(v.as_int(), want[i])
+    for i in range(2, 5):
+        var x = variant_bytes_at(arena, col, i)
+        var y = variant_bytes_at(b.arena, b.roots[0], i)
+        assert_equal(Bool(x), Bool(y))
+        if x:
+            assert_true(x.value()[1] == y.value()[1])
+
+
+def _typed_cases() raises -> List[Tuple[ArrowType, List[UInt8]]]:
+    """One Arrow type per shreddable primitive, with a value of it."""
+    var out = List[Tuple[ArrowType, List[UInt8]]]()
+    var v = List[UInt8]()
+    encode_bool(v, True)
+    out.append((ArrowType(AT_BOOL), v^))
+    v = List[UInt8]()
+    encode_int(v, -20000)
+    out.append((ArrowType(AT_INT16), v^))
+    v = List[UInt8]()
+    encode_int(v, 1 << 40)
+    out.append((ArrowType(AT_INT64), v^))
+    v = List[UInt8]()
+    encode_float(v, 0.25)
+    out.append((ArrowType(AT_FLOAT32), v^))
+    v = List[UInt8]()
+    encode_double(v, -1e300)
+    out.append((ArrowType(AT_FLOAT64), v^))
+    v = List[UInt8]()
+    encode_decimal(v, Int128(-12345678901234567890), 2, 20)
+    var dt = ArrowType(AT_DECIMAL128)
+    dt.precision = 20
+    dt.scale = 2
+    out.append((dt^, v^))
+    v = List[UInt8]()
+    encode_date(v, Int32(-719162))
+    out.append((ArrowType(AT_DATE32), v^))
+    v = List[UInt8]()
+    encode_time(v, 86399999999)
+    var tt = ArrowType(AT_TIME64)
+    tt.unit = TU_MICRO
+    out.append((tt^, v^))
+    for nanos in range(2):
+        for utc in range(2):
+            v = List[UInt8]()
+            encode_timestamp(v, 1729794114937123, utc == 1, nanos == 1)
+            var ts = ArrowType(AT_TIMESTAMP)
+            ts.unit = TU_NANO if nanos == 1 else TU_MICRO
+            ts.tz = String("UTC") if utc == 1 else String("")
+            out.append((ts^, v^))
+    v = List[UInt8]()
+    var raw: List[UInt8] = [0, 1, 2, 255]
+    encode_binary(v, Span(raw))
+    out.append((ArrowType(AT_BINARY), v^))
+    v = List[UInt8]()
+    var long = String("x") * 100
+    encode_string(v, long.as_bytes())
+    out.append((ArrowType(AT_UTF8), v^))
+    v = List[UInt8]()
+    var id = List[UInt8]()
+    for k in range(16):
+        id.append(UInt8(k * 16 + k))
+    encode_uuid(v, Span(id))
+    var ut = ArrowType(AT_FIXED_SIZE_BINARY)
+    ut.byte_width = 16
+    ut.extension = String("arrow.uuid")
+    out.append((ut^, v^))
+    return out^
+
+
+def test_variant_shred_every_primitive_type() raises:
+    """Each shreddable type: a value of it goes to `typed_value` and reads
+    back byte for byte; a value of another type stays in `value`."""
+    var meta = VariantBuilder().metadata()
+    var cases = _typed_cases()
+    for c in range(len(cases)):
+        ref tc = cases[c]
+        var other = List[UInt8]()
+        if tc[0].id == AT_UTF8:
+            encode_int(other, 7)
+        else:
+            encode_string(other, StringSpan("other").as_bytes())
+        var b = VariantColumnBuilder()
+        b.append(Span(meta), Span(tc[1]))
+        b.append(Span(meta), Span(other))
+        var arena = ArrayArena()
+        var col = b^.finish(arena, "v")
+        var shape = VariantShredding.primitive(tc[0].copy())
+        var shredded = shred_variant(arena, col, shape)
+        var r = _write_one(arena, shredded)
+        var what = String(tc[0])
+        assert_equal(_nulls(r, "v.typed_value"), 1, what)
+        assert_equal(_nulls(r, "v.value"), 1, what)
+        var t = r.read_table()
+        ref tb = t.batches[0]
+        _assert_same_rows(arena, col, tb.arena, tb.roots[0])
+
+
+def test_variant_shred_reshreds_a_shredded_column() raises:
+    var arena = ArrayArena()
+    var col = _json_column(arena, _shred_rows_json())
+    var once = shred_variant(arena, col, _object_shape())
+    var twice = shred_variant(
+        arena,
+        once,
+        VariantShredding.object(["b"], [_prim(AT_UTF8)]),
+    )
+    assert_equal(
+        arena.nodes[
+            child_named(arena, twice, "typed_value")
+        ].children.__len__(),
+        1,
+    )
+    var r = _write_one(arena, twice)
+    var t = r.read_table()
+    ref b = t.batches[0]
+    _assert_same_rows(arena, col, b.arena, b.roots[0])
+
+
+def test_variant_shred_refusals() raises:
+    with assert_raises(contains="cannot shred a Variant as"):
+        var d = ArrowType(AT_DECIMAL128)
+        d.precision = 9
+        d.scale = 2
+        _ = VariantShredding.primitive(d^)
+    with assert_raises(contains="cannot shred a Variant as"):
+        _ = _prim(AT_UINT32)
+    with assert_raises(contains="is shredded twice"):
+        _ = VariantShredding.object(
+            ["a", "a"], [_prim(AT_INT8), _prim(AT_INT8)]
+        )
+    with assert_raises(contains="one shape per name"):
+        _ = VariantShredding.object(["a"], List[VariantShredding]())
+    var arena = ArrayArena()
+    var plain = arena.add(ArrayData(ArrowType(AT_INT64), String("n")))
+    with assert_raises(contains="needs a Variant column"):
+        _ = shred_variant(arena, plain, _prim(AT_INT8))
+
+
+def test_variant_shred_writer_refuses_broken_shredding() raises:
+    # A field group must be a required struct.
+    var arena = ArrayArena()
+    var col = _json_column(arena, ['{"a":1}'])
+    var s = shred_variant(
+        arena, col, VariantShredding.object(["a"], [_prim(AT_INT8)])
+    )
+    var typed = child_named(arena, s, "typed_value")
+    var group = arena.nodes[typed].children[0]
+    arena.nodes[group].nullable = True
+    var w = ParquetWriter(WriterOptions())
+    with assert_raises(contains="must be a non-nullable struct"):
+        w.write_batch(arena, [s])
+    # A row with both `value` and a primitive `typed_value` set.
+    var arena2 = ArrayArena()
+    var col2 = _json_column(arena2, ["1", '"x"'])
+    var s2 = shred_variant(arena2, col2, _prim(AT_INT8))
+    var t2 = child_named(arena2, s2, "typed_value")
+    bit_set(arena2.nodes[t2].validity, 1, True)
+    var w2 = ParquetWriter(WriterOptions())
+    with assert_raises(contains="conflicting value and typed_value"):
+        w2.write_batch(arena2, [s2])
 
 
 def main() raises:

@@ -376,14 +376,44 @@ the whole group.
 
 **No pruning.** The `metadata`/`value` leaves' statistics are bounds on
 encoded bytes, not on the values, so `statistics()` reports none for them and
-predicates on them never skip a row group or a page.
+predicates on them never skip a row group or a page. The same holds for every
+leaf under `typed_value`: the writer writes their statistics, but the reader
+reports only their null counts.
 
 **Writing.** Hand the writer a struct with the extension and exactly a
 non-nullable binary `metadata` and a binary `value`, and it writes the
 `VARIANT` annotation (specification version 1). Every row is validated on the
 way out. `VariantColumnBuilder` builds such a column from encoded pairs or
-from JSON text. Shredding on write is not implemented: columns are written
-unshredded, and a struct with a `typed_value` is refused.
+from JSON text. Columns are written unshredded unless you shred them.
+
+**Shredding on write** is opt-in, per column: describe the shape with
+`VariantShredding` (`primitive(type)`, `object(names, fields)`,
+`array(element)`, nested as deep as you like) and `shred_variant` returns a
+shredded copy of the column, which the writer writes as it is. A value of the
+shredded type goes to `typed_value`; anything else stays in `value`, and an
+object's unlisted fields stay in `value` as a smaller object, as
+`VariantShredding.md` says. The writer checks a shredded struct's shape and
+every row against the shredding rules. Shreddable types: `bool`, `int8` to
+`int64`, `float32`, `float64`, `decimal128` of precision 19–38 (the writer
+stores decimals as 16-byte fixed-length arrays, which the spec only allows for
+decimal16), `date32`, `time64[us]`, `timestamp[us|ns]` without a time zone or
+in UTC, `binary`, `utf8` and `arrow.uuid`. Reading back gives every value
+byte for byte, except that an integer shredded into a wider or narrower
+integer column (it is shredded if it fits) comes back in the column's width,
+and a string under 64 bytes comes back as a short string — equal values.
+
+```mojo
+from parquet.variant_shred import VariantShredding, shred_variant
+
+var shape = VariantShredding.object(
+    ["id", "tags"],
+    [
+        VariantShredding.primitive(ArrowType(AT_INT64)),
+        VariantShredding.array(VariantShredding.primitive(ArrowType(AT_UTF8))),
+    ],
+)
+var shredded = shred_variant(arena, col, shape)   # write this column
+```
 
 ```mojo
 from parquet.variant import Variant, variant_from_json
@@ -423,9 +453,10 @@ Verified against implementations this repository did not write:
 | unshredding: 129 valid cases byte-for-byte, 6 the spec says must fail raise, 2 marked invalid refused | Apache parquet-testing `shredded_variant/` (Iceberg's shredding cases) |
 | reading DuckDB's shredded and unshredded files: 72 values each | DuckDB 2.0.1 — its own `variant_typeof` and JSON, captured in `duckdb.expected.json` |
 | what we write: the annotation, and DuckDB reading the same values back | pyarrow 25 (schema shows `Variant(1)`, bytes unchanged), DuckDB 2.0.1 (`pixi run verify-written`) |
+| what we shred: DuckDB reads every shredded column (objects with nested fields and arrays; one column per shreddable type) as it reads the same rows unshredded, and the `typed_value` columns hold what the spec puts there | DuckDB 2.0.1 (`variant_typeof` and JSON per row), pyarrow 25 (the physical columns) — `pixi run verify-written` |
 
-pyarrow 25 has no Variant type, so it is the oracle for the annotation and the
-bytes only, never for the values.
+pyarrow 25 has no Variant type, so it is the oracle for the annotation, the
+bytes and the physical shredded columns only, never for the values.
 
 ## For Iceberg
 

@@ -7,7 +7,11 @@
   fixtures read by us (the shredded one unshredded on the way in) and written
   back by our writer;
 * `builder.parquet` — a `src` column of JSON text and a `v` column our
-  Variant builder encoded from it.
+  Variant builder encoded from it;
+* `shredded_objects.parquet`, `shredded_types.parquet` — Variant columns
+  our writer shredded (objects with nested fields and arrays; one column per
+  shreddable primitive type), each beside a `_plain` twin holding the same
+  rows unshredded.
 
 Checked here:
 
@@ -17,7 +21,10 @@ Checked here:
 * DuckDB reads every Variant column of our copies as `VARIANT`, with the same
   `variant_typeof` and the same JSON, row by row, as it reads from its own
   original;
-* DuckDB reads `builder.parquet`'s `v` as the JSON value in `src`.
+* DuckDB reads `builder.parquet`'s `v` as the JSON value in `src`;
+* DuckDB reads every shredded column with the same `variant_typeof` and JSON,
+  row by row, as its unshredded twin, and pyarrow sees the `typed_value`
+  columns holding exactly the values the shredding spec puts there.
 
     python tools/verify_variant.py
 """
@@ -106,6 +113,87 @@ for i, (src, t, got) in enumerate(rows):
     have = None if got is None else json.loads(got)
     if have != want:
         failures.append(f"builder[{i}]: DuckDB reads {got!r}, built from {src!r}")
+    else:
+        checked += 1
+
+# Shredded by our writer: DuckDB must read each column as it reads the
+# unshredded twin, and pyarrow — which has no Variant type and so shows the
+# physical columns — must find the values where the shredding spec puts them.
+def decimal_scale_only(row):
+    t = row[1]
+    if t is not None and t.startswith("DECIMAL("):
+        t = "DECIMAL(*," + t.split(",", 1)[1]
+    return (row[0], t, row[2])
+
+
+SHREDDED = {
+    "shredded_objects": ["v"],
+    "shredded_types": [f"t{i}" for i in range(15)],
+}
+for name, cols in SHREDDED.items():
+    ours = f"{WRITTEN}/{name}.parquet"
+    twin = f"{WRITTEN}/{name}_plain.parquet"
+    groups = variant_groups(ours)
+    paths = [c.path for c in pq.ParquetFile(ours).schema]
+    for col in cols:
+        if "(Variant(1))" not in groups.get(col, ""):
+            failures.append(f"{name}.{col}: no Variant(1) annotation")
+        if not any(p.startswith(f"{col}.typed_value") for p in paths):
+            failures.append(f"{name}.{col}: no typed_value column")
+        # DuckDB names a decimal's type by the precision of the column it
+        # came from — the shredded column's DECIMAL(20, 2) — and gives an
+        # unshredded decimal16 DECIMAL(38, 2): the same value, so only the
+        # scale is compared there.
+        a = [decimal_scale_only(r) for r in duck_rows(ours, col)]
+        b = [decimal_scale_only(r) for r in duck_rows(twin, col)]
+        if a != b or len(a) == 0:
+            for i, (x, y) in enumerate(zip(a, b)):
+                if x != y:
+                    failures.append(f"{name}.{col}[{i}]: shredded {x} != plain {y}")
+            if len(a) != len(b):
+                failures.append(f"{name}.{col}: {len(a)} rows != {len(b)}")
+        else:
+            checked += len(a)
+
+
+def present(arr):
+    return [i for i in range(len(arr)) if arr[i].is_valid]
+
+
+v = pq.read_table(f"{WRITTEN}/shredded_objects.parquet").column("v")
+v = v.combine_chunks()
+tv = v.field("typed_value")
+layout = {
+    "value present": (present(v.field("value")), [1, 7, 8, 9]),
+    "typed_value present": (present(tv), [0, 1, 2, 3, 4, 5, 6, 11, 12]),
+    "a.typed_value": (tv.field("a").field("typed_value").to_pylist()[:3], [1, 2, None]),
+    "a.value present": (present(tv.field("a").field("value")), [2, 3, 11]),
+    "c.x.typed_value": (
+        tv.field("c").field("typed_value").field("x").field("typed_value").to_pylist(),
+        [1.5, None, None, None, None, None, None, None, None, None, None, None, 2.5],
+    ),
+    "t.typed_value": (
+        [
+            None if r is None else [e["typed_value"] for e in r]
+            for r in tv.field("t").field("typed_value").to_pylist()
+        ],
+        [["p", "q"], None, None, None, ["s", None, None, None, None], [],
+         None, None, None, None, None, None, ["only"]],
+    ),
+}
+for what, (got, want) in layout.items():
+    if got != want:
+        failures.append(f"shredded_objects.v {what}: pyarrow sees {got}, want {want}")
+    else:
+        checked += 1
+types = pq.read_table(f"{WRITTEN}/shredded_types.parquet")
+for i in range(15):
+    col = types.column(f"t{i}").combine_chunks()
+    if present(col.field("typed_value")) != [0] or present(col.field("value")) != [1]:
+        failures.append(
+            f"shredded_types.t{i}: typed rows {present(col.field('typed_value'))}, "
+            f"value rows {present(col.field('value'))}"
+        )
     else:
         checked += 1
 

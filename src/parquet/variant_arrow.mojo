@@ -10,6 +10,8 @@ A *shredded* column (parquet-format `VariantShredding.md`) also has a
 pairs, or a list of such pairs. `unshredded_columns` puts every row back
 together into a plain `metadata`/`value` pair, so callers only ever see one
 representation; the reader calls it for every shredded column it reads.
+`parquet.variant_shred` goes the other way for the writer, which takes either
+form and checks a shredded one against the spec's rules row by row.
 """
 
 from arrow_mlake.arrow import (
@@ -735,33 +737,81 @@ struct VariantColumnBuilder(Defaultable, Movable):
 # ── what the writer checks ─────────────────────────────────────────────────
 
 
+def _shape_error(arena: ArrayArena, node: Int, what: StringSpan) -> Error:
+    return Error(
+        String(
+            "parquet.writer: shredded Variant field '",
+            arena.nodes[node].name,
+            "' ",
+            what,
+        )
+    )
+
+
+def _check_pair_shape(arena: ArrayArena, node: Int, depth: Int) raises:
+    """Raise unless `node` — a shredded field or list element — is what the
+    shredding spec makes it: a required group of an optional binary `value`
+    and/or an optional `typed_value`, nothing else."""
+    if depth > MAX_VARIANT_DEPTH:
+        raise Error("parquet.writer: shredding nested too deeply")
+    ref a = arena.nodes[node]
+    if a.type.id != AT_STRUCT or a.nullable:
+        raise _shape_error(arena, node, "must be a non-nullable struct")
+    var v = child_named(arena, node, "value")
+    var t = child_named(arena, node, "typed_value")
+    var expected = (1 if v >= 0 else 0) + (1 if t >= 0 else 0)
+    if expected == 0 or len(a.children) != expected:
+        raise _shape_error(
+            arena, node, "must hold 'value' and/or 'typed_value' and no more"
+        )
+    if v >= 0 and (
+        not _is_binary(arena.nodes[v]) or not arena.nodes[v].nullable
+    ):
+        raise _shape_error(arena, node, "needs a nullable binary 'value'")
+    if t >= 0:
+        _check_typed_shape(arena, t, depth + 1)
+
+
+def _check_typed_shape(arena: ArrayArena, t: Int, depth: Int) raises:
+    """The groups under a `typed_value`: an object's fields and an array's
+    element are each a `_check_pair_shape` group."""
+    ref a = arena.nodes[t]
+    if not a.nullable:
+        raise _shape_error(arena, t, "must be nullable")
+    if a.type.id == AT_STRUCT:
+        if len(a.children) == 0:
+            raise _shape_error(arena, t, "shreds no fields")
+        for c in a.children:
+            _check_pair_shape(arena, c, depth + 1)
+    elif a.type.id == AT_LIST or a.type.id == AT_LARGE_LIST:
+        if len(a.children) != 1:
+            raise _shape_error(arena, t, "must have one element")
+        _check_pair_shape(arena, a.children[0], depth + 1)
+
+
 def check_variant_for_write(arena: ArrayArena, node: Int) raises:
-    """Raise unless Variant struct `node` can be written as an unshredded
-    Variant group: binary `metadata` that is never null, a binary `value`, no
-    `typed_value`, nothing else."""
+    """Raise unless Variant struct `node` can be written as a Variant group:
+    binary `metadata` that is never null and a binary `value`, or — shredded
+    — those and a `typed_value` of the shape and types the shredding spec
+    allows, nothing else. (`shred_variant` in `parquet.variant_shred` builds
+    such a column.) Whether the rows keep the shredding rules is checked per
+    row by `check_variant_values`."""
     ref a = arena.nodes[node]
     var parts = _variant_parts(arena, node)
-    if parts[2] >= 0:
-        raise Error(
-            String(
-                "parquet.writer: Variant column '",
-                a.name,
-                "' is shredded; writing typed_value is not supported — "
-                + "unshred_variant it first",
-            )
-        )
     if parts[1] < 0:
         raise Error(
             String(
                 "parquet.writer: Variant column '", a.name, "' has no 'value'"
             )
         )
-    if len(a.children) != 2:
+    var expected = 3 if parts[2] >= 0 else 2
+    if len(a.children) != expected:
         raise Error(
             String(
                 "parquet.writer: Variant column '",
                 a.name,
-                "' has children other than 'metadata' and 'value'",
+                "' has children other than 'metadata', 'value' and "
+                + "'typed_value'",
             )
         )
     if arena.nodes[parts[0]].nullable:
@@ -772,6 +822,71 @@ def check_variant_for_write(arena: ArrayArena, node: Int) raises:
                 "' must not be nullable",
             )
         )
+    if parts[2] >= 0:
+        if not arena.nodes[parts[1]].nullable:
+            raise Error(
+                String(
+                    "parquet.writer: 'value' of shredded Variant column '",
+                    a.name,
+                    "' must be nullable",
+                )
+            )
+        try:
+            _check_typed(arena, parts[2], 0)
+            _check_typed_shape(arena, parts[2], 0)
+        except e:
+            raise Error(
+                String("parquet.writer: Variant column '", a.name, "' — ", e)
+            )
+
+
+def _validate_shredded_rows(
+    arena: ArrayArena,
+    node: Int,
+    parts: Tuple[Int, Int, Int],
+    live: List[Bool],
+) raises:
+    """`_validate_rows` for a shredded Variant: each live row is put back
+    together the way the reader will, which refuses what breaks the
+    shredding rules (a value in both columns, a shredded field also in
+    `value`, a non-object beside shredded fields), and the result is
+    validated."""
+    ref a = arena.nodes[node]
+    ref ma = arena.nodes[parts[0]]
+    var buf = List[UInt8]()
+    for row in range(a.length):
+        if len(live) > 0 and not live[row]:
+            continue
+        if not valid_at(a, row):
+            continue
+        if not valid_at(ma, row):
+            raise Error(
+                String(
+                    "parquet.writer: Variant column '",
+                    a.name,
+                    "' has a null metadata in row ",
+                    row,
+                )
+            )
+        var mr = binary_range(ma, row)
+        var mspan = Span(ma.values)[mr[0] : mr[1]]
+        buf.clear()
+        try:
+            var meta = VariantMetadata(mspan)
+            if not _rebuild(arena, parts[1], parts[2], row, meta, buf, 0):
+                continue
+            validate_variant(mspan, Span(buf))
+        except e:
+            raise Error(
+                String(
+                    "parquet.writer: Variant column '",
+                    a.name,
+                    "', row ",
+                    row,
+                    ": ",
+                    e,
+                )
+            )
 
 
 def _validate_rows(
@@ -785,6 +900,9 @@ def _validate_rows(
     var kind = a.type.id
     if is_variant(a):
         var parts = _variant_parts(arena, node)
+        if parts[2] >= 0:
+            _validate_shredded_rows(arena, node, parts, live)
+            return
         ref ma = arena.nodes[parts[0]]
         ref va = arena.nodes[parts[1]]
         for row in range(a.length):
