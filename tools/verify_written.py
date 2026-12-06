@@ -92,6 +92,22 @@ for path in files:
     if md.created_by is None or "parquet.mojo" not in md.created_by:
         failures.append(f"{stem}: created_by is {md.created_by!r}")
 
+# `-decint` copies were written with `store_decimal_as_integer`: decimals of
+# precision up to 9 must be INT32 and up to 18 INT64 (the values were
+# compared above).
+for path in files:
+    if not path.endswith("-decint.parquet"):
+        continue
+    for c in pq.ParquetFile(path).schema:
+        if c.logical_type.type != "DECIMAL":
+            continue
+        p = c.precision
+        want = "INT32" if p <= 9 else ("INT64" if p <= 18 else "FIXED_LEN_BYTE_ARRAY")
+        if c.physical_type != want:
+            failures.append(f"{path}: {c.path} is {c.physical_type}, want {want}")
+        else:
+            checked += 1
+
 print(f"{len(files)} file(s), {checked} column(s) read by pyarrow and compared")
 for f in failures:
     print("FAIL", f)

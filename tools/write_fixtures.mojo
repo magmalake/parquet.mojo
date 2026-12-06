@@ -314,12 +314,60 @@ def variant_shredded_types() raises:
     _write_pair(arena, plain, shredded, "shredded_types")
 
 
+def variant_shredded_decimals() raises:
+    """Variant columns shredded as `decimal(P, 2)` for P = 9 (INT32), 18
+    (INT64), 38 and 5, each holding the same decimal4, decimal8 and decimal16
+    values — some too wide for a column, two of scale 3 — then a string and a
+    null row."""
+    var big = Int128(100000000000000000000)  # 10^20
+    var rows: List[Tuple[Int128, Int, Int]] = [
+        (Int128(123), 2, 0),
+        (Int128(-999999999), 2, 0),
+        (Int128(1000000000), 2, 0),
+        (Int128(-999999999999999999), 2, 0),
+        (Int128(125), 2, 20),
+        (Int128(1000000000000000000), 2, 20),
+        (big + 1, 2, 0),
+        (Int128(1234), 3, 0),
+        (Int128(1234), 3, 20),
+        (Int128(0), 2, 10),
+    ]
+    var meta = VariantBuilder().metadata()
+    var arena = ArrayArena()
+    var plain = List[Int]()
+    var shredded = List[Int]()
+    var id = _ids(arena, len(rows) + 2)
+    plain.append(id)
+    shredded.append(id)
+    var precisions: List[Int] = [9, 18, 38, 5]
+    for p in precisions:
+        var b = VariantColumnBuilder()
+        for row in rows:
+            var v = List[UInt8]()
+            encode_decimal(v, row[0], row[1], row[2])
+            b.append(Span(meta), Span(v))
+        var other = List[UInt8]()
+        encode_string(other, StringSpan("1.23").as_bytes())
+        b.append(Span(meta), Span(other))
+        b.append_null()
+        var col = b^.finish(arena, String("d", p))
+        plain.append(col)
+        var t = ArrowType(AT_DECIMAL128)
+        t.precision = p
+        t.scale = 2
+        shredded.append(
+            shred_variant(arena, col, VariantShredding.primitive(t^))
+        )
+    _write_pair(arena, plain, shredded, "shredded_decimals")
+
+
 def main() raises:
     variant_round_trip("duckdb_unshredded")
     variant_round_trip("duckdb_shredded")
     variant_from_builder()
     variant_shredded_objects()
     variant_shredded_types()
+    variant_shredded_decimals()
     for name in core_fixtures():
         var snappy = WriterOptions()
         round_trip(name, snappy^, "")
@@ -339,3 +387,12 @@ def main() raises:
         gz.row_group_size = 4
         gz.data_page_size = 32
         round_trip(name, gz^, "-gzip")
+    # Decimals of precision up to 18 as INT32 and INT64.
+    var decimal_fixtures: List[String] = [
+        String("logical"),
+        String("decimal_int"),
+    ]
+    for name in decimal_fixtures:
+        var as_int = WriterOptions()
+        as_int.store_decimal_as_integer = True
+        round_trip(name, as_int^, "-decint")

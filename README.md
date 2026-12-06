@@ -394,13 +394,17 @@ shredded type goes to `typed_value`; anything else stays in `value`, and an
 object's unlisted fields stay in `value` as a smaller object, as
 `VariantShredding.md` says. The writer checks a shredded struct's shape and
 every row against the shredding rules. Shreddable types: `bool`, `int8` to
-`int64`, `float32`, `float64`, `decimal128` of precision 19–38 (the writer
-stores decimals as 16-byte fixed-length arrays, which the spec only allows for
-decimal16), `date32`, `time64[us]`, `timestamp[us|ns]` without a time zone or
-in UTC, `binary`, `utf8` and `arrow.uuid`. Reading back gives every value
-byte for byte, except that an integer shredded into a wider or narrower
-integer column (it is shredded if it fits) comes back in the column's width,
-and a string under 64 bytes comes back as a short string — equal values.
+`int64`, `float32`, `float64`, `decimal128` of precision 1–38 (written as
+`INT32` up to precision 9, `INT64` up to 18 and a 16-byte fixed-length array
+above, the spec's columns for decimal4, decimal8 and decimal16), `date32`,
+`time64[us]`, `timestamp[us|ns]` without a time zone or in UTC, `binary`,
+`utf8` and `arrow.uuid`. Reading back gives every value byte for byte, except
+that an integer shredded into a wider or narrower integer column (it is
+shredded if it fits) comes back in the column's width, a decimal likewise
+(it is shredded into a column of the same scale whose precision holds its
+digits, and comes back as decimal4, decimal8 or decimal16 by the column's
+precision; one of another scale is not rescaled and stays in `value`), and a
+string under 64 bytes comes back as a short string — equal values.
 
 ```mojo
 from parquet.variant_shred import VariantShredding, shred_variant
@@ -453,7 +457,7 @@ Verified against implementations this repository did not write:
 | unshredding: 129 valid cases byte-for-byte, 6 the spec says must fail raise, 2 marked invalid refused | Apache parquet-testing `shredded_variant/` (Iceberg's shredding cases) |
 | reading DuckDB's shredded and unshredded files: 72 values each | DuckDB 2.0.1 — its own `variant_typeof` and JSON, captured in `duckdb.expected.json` |
 | what we write: the annotation, and DuckDB reading the same values back | pyarrow 25 (schema shows `Variant(1)`, bytes unchanged), DuckDB 2.0.1 (`pixi run verify-written`) |
-| what we shred: DuckDB reads every shredded column (objects with nested fields and arrays; one column per shreddable type) as it reads the same rows unshredded, and the `typed_value` columns hold what the spec puts there | DuckDB 2.0.1 (`variant_typeof` and JSON per row), pyarrow 25 (the physical columns) — `pixi run verify-written` |
+| what we shred: DuckDB reads every shredded column (objects with nested fields and arrays; one column per shreddable type; decimal4, decimal8 and decimal16 values in decimal columns of precision 5, 9, 18 and 38) as it reads the same rows unshredded, and the `typed_value` columns hold what the spec puts there | DuckDB 2.0.1 (`variant_typeof` and JSON per row), pyarrow 25 (the physical columns) — `pixi run verify-written` |
 
 pyarrow 25 has no Variant type, so it is the oracle for the annotation, the
 bytes and the physical shredded columns only, never for the values.
@@ -971,7 +975,7 @@ What it writes:
 | pages | v1 data pages, split at record boundaries by `data_page_size` — a `PLAIN` byte-array page by the bytes it holds, other pages at their type's width a value; a dictionary page when the dictionary pays for itself |
 | values | `PLAIN` and `RLE_DICTIONARY` (the dictionary is dropped for a column where it would be bigger than the data) |
 | levels | `RLE`, with the 4-byte length prefix a v1 page wants |
-| types | every type the reader maps, written back to the physical type it came from; decimals as `FIXED_LEN_BYTE_ARRAY(16)`, which is legal at any precision Arrow can hold |
+| types | every type the reader maps, written back to the physical type it came from; decimals as `FIXED_LEN_BYTE_ARRAY(16)`, which is legal at any precision Arrow can hold, or with `WriterOptions.store_decimal_as_integer` as `INT32` up to precision 9 and `INT64` up to 18 (a shredded Variant's decimals always are) |
 | nesting | three-level lists, `key_value` maps, structs — the compliant layouts |
 | **field ids** | on every schema element that has one, which is what Iceberg needs |
 | statistics | `min_value` / `max_value` / `null_count` per chunk, in the sort order each logical type requires (unsigned integers unsigned, decimals by sign then magnitude, NaNs excluded) |

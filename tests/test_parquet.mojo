@@ -127,6 +127,9 @@ from parquet.schema import (
 from parquet.variant import (
     MAX_VARIANT_DEPTH,
     VARIANT_EXTENSION,
+    VT_DECIMAL16,
+    VT_DECIMAL4,
+    VT_DECIMAL8,
     VT_INT16,
     VT_INT32,
     VT_INT64,
@@ -5125,8 +5128,8 @@ def test_variant_shred_reshreds_a_shredded_column() raises:
 def test_variant_shred_refusals() raises:
     with assert_raises(contains="cannot shred a Variant as"):
         var d = ArrowType(AT_DECIMAL128)
-        d.precision = 9
-        d.scale = 2
+        d.precision = 4
+        d.scale = 5
         _ = VariantShredding.primitive(d^)
     with assert_raises(contains="cannot shred a Variant as"):
         _ = _prim(AT_UINT32)
@@ -5164,6 +5167,274 @@ def test_variant_shred_writer_refuses_broken_shredding() raises:
     var w2 = ParquetWriter(WriterOptions())
     with assert_raises(contains="conflicting value and typed_value"):
         w2.write_batch(arena2, [s2])
+
+
+# ── decimals of every width ────────────────────────────────────────────────
+
+
+def _dec_type(precision: Int, scale: Int) -> ArrowType:
+    var t = ArrowType(AT_DECIMAL128)
+    t.precision = precision
+    t.scale = scale
+    return t^
+
+
+def _decimal_rows() raises -> List[Tuple[Int128, Int, Int]]:
+    """(unscaled, scale, precision for `encode_decimal`): decimal4, decimal8
+    and decimal16 values, at and past the limits of 9 and 18 digits, and
+    values of another scale."""
+    var big = Int128(100000000000000000000)  # 10^20
+    return [
+        (Int128(123), 2, 0),  # decimal4 1.23
+        (Int128(-999999999), 2, 0),  # decimal4, 9 digits
+        (Int128(1000000000), 2, 0),  # decimal8, 10 digits
+        (Int128(-999999999999999999), 2, 0),  # decimal8, 18 digits
+        (Int128(125), 2, 20),  # decimal16 1.25
+        (Int128(1000000000000000000), 2, 20),  # decimal16, 19 digits
+        (big + 1, 2, 0),  # decimal16, 21 digits
+        (Int128(1234), 3, 0),  # decimal4, scale 3
+        (Int128(1234), 3, 20),  # decimal16, scale 3
+        (Int128(0), 2, 10),  # decimal8 zero
+    ]
+
+
+def _digits_fit(x: Int128, precision: Int) -> Bool:
+    var mag = -x if x < 0 else x
+    var lim = Int128(1)
+    for _ in range(precision):
+        lim *= 10
+    return mag < lim
+
+
+def test_variant_shred_decimals_of_every_width() raises:
+    """Decimal4, decimal8 and decimal16 values shredded into decimal columns
+    of precision 9 (INT32), 18 (INT64), 38 and 5 (both at scale 2): a value
+    of the column's scale whose digits fit goes to `typed_value` and reads
+    back the same number in the width the column's precision gives; any
+    other value — too many digits, another scale, not a decimal — stays in
+    `value` and reads back byte for byte."""
+    var rows = _decimal_rows()
+    var meta = VariantBuilder().metadata()
+    var encoded = List[List[UInt8]]()
+    for row in rows:
+        var b = List[UInt8]()
+        encode_decimal(b, row[0], row[1], row[2])
+        encoded.append(b^)
+    # The widths the rows were encoded in, as the test means them.
+    var widths: List[Int] = [
+        VT_DECIMAL4,
+        VT_DECIMAL4,
+        VT_DECIMAL8,
+        VT_DECIMAL8,
+        VT_DECIMAL16,
+        VT_DECIMAL16,
+        VT_DECIMAL16,
+        VT_DECIMAL4,
+        VT_DECIMAL16,
+        VT_DECIMAL8,
+    ]
+    for k in range(len(rows)):
+        assert_equal(Variant(Span(meta), Span(encoded[k])).type_id(), widths[k])
+    var precisions: List[Int] = [9, 18, 38, 5]
+    var physical: List[Int32] = [
+        Type.INT32.value,
+        Type.INT64.value,
+        Type.FIXED_LEN_BYTE_ARRAY.value,
+        Type.INT32.value,
+    ]
+    var arena = ArrayArena()
+    var plain = List[Int]()
+    var shredded = List[Int]()
+    for c in range(len(precisions)):
+        var b = VariantColumnBuilder()
+        for k in range(len(rows)):
+            b.append(Span(meta), Span(encoded[k]))
+        var other = List[UInt8]()
+        encode_string(other, StringSpan("1.23").as_bytes())
+        b.append(Span(meta), Span(other))
+        b.append_null()
+        var col = b^.finish(arena, String("d", precisions[c]))
+        plain.append(col)
+        shredded.append(
+            shred_variant(
+                arena,
+                col,
+                VariantShredding.primitive(_dec_type(precisions[c], 2)),
+            )
+        )
+    var w = ParquetWriter(WriterOptions())
+    w.write_batch(arena, shredded)
+    var bytes = w^.finish()
+    var r = ParquetReader(bytes^)
+    var t = r.read_table()
+    ref tb = t.batches[0]
+    var n = len(rows) + 2
+    for c in range(len(precisions)):
+        var p = precisions[c]
+        var name = String("d", p)
+        var leaf = r.schema.leaf_by_path(String(name, ".typed_value"))
+        assert_true(leaf >= 0)
+        assert_equal(r.schema.leaves[leaf].physical, physical[c], name)
+        assert_equal(r.schema.leaves[leaf].arrow.precision, p, name)
+        var typed = 0
+        for k in range(len(rows)):
+            var want_typed = rows[k][1] == 2 and _digits_fit(rows[k][0], p)
+            var got = variant_bytes_at(tb.arena, tb.roots[c], k).value().copy()
+            var what = String(name, " row ", k)
+            if not want_typed:
+                assert_true(got[1] == encoded[k], what)
+                continue
+            typed += 1
+            var v = Variant(Span(got[0]), Span(got[1]))
+            var want_vt = VT_DECIMAL4 if p <= 9 else (
+                VT_DECIMAL8 if p <= 18 else VT_DECIMAL16
+            )
+            assert_equal(v.type_id(), want_vt, what)
+            assert_equal(v.decimal_scale(), 2, what)
+            assert_true(v.decimal_unscaled() == rows[k][0], what)
+        assert_equal(_nulls(r, String(name, ".typed_value")), n - typed, name)
+        # The string and the rows not typed are in `value`; the null row
+        # is in neither.
+        assert_equal(
+            _nulls(r, String(name, ".value")),
+            n - (len(rows) - typed + 1),
+            name,
+        )
+        assert_false(Bool(variant_bytes_at(tb.arena, tb.roots[c], n - 1)))
+    # Spot checks of the rule: the 9-digit decimal4 fits precision 9, the
+    # 10-digit decimal8 does not; the 19-digit decimal16 fits only 38,
+    # which takes every row of scale 2.
+    assert_equal(_nulls(r, "d9.typed_value"), n - 4)
+    assert_equal(_nulls(r, "d18.typed_value"), n - 6)
+    assert_equal(_nulls(r, "d38.typed_value"), n - 8)
+    assert_equal(_nulls(r, "d5.typed_value"), n - 3)
+
+
+def _decimal_column(
+    mut arena: ArrayArena,
+    var name: String,
+    precision: Int,
+    scale: Int,
+    values: List[Int128],
+) -> Int:
+    """A nullable decimal column; its last row is null."""
+    var a = ArrayData(_dec_type(precision, scale), name^)
+    a.nullable = True
+    for x in values:
+        var u = bitcast[DType.uint128](x)
+        for k in range(16):
+            a.values.append(UInt8((u >> UInt128(8 * k)) & UInt128(0xFF)))
+    for _ in range(16):
+        a.values.append(0)
+    a.length = len(values) + 1
+    for i in range(a.length):
+        bit_set(a.validity, i, i < len(values))
+    a.null_count = 1
+    return arena.add(a^)
+
+
+def test_writer_store_decimal_as_integer() raises:
+    """Ordinary decimal columns stay FIXED_LEN_BYTE_ARRAY(16) by default;
+    with `store_decimal_as_integer` precision 1-9 is INT32 and 10-18 INT64,
+    and our reader reads every form back to the same decimals. A value too
+    wide for the integer is refused."""
+    var arena = ArrayArena()
+    var cols = List[Int]()
+    cols.append(
+        _decimal_column(
+            arena, "d4", 4, 1, [Int128(0), Int128(-12), Int128(9999)]
+        )
+    )
+    cols.append(
+        _decimal_column(
+            arena,
+            "d9",
+            9,
+            2,
+            [Int128(999999999), Int128(-999999999), Int128(1)],
+        )
+    )
+    cols.append(
+        _decimal_column(
+            arena,
+            "d18",
+            18,
+            3,
+            [
+                Int128(999999999999999999),
+                Int128(-999999999999999999),
+                Int128(-4500),
+            ],
+        )
+    )
+    cols.append(
+        _decimal_column(
+            arena,
+            "d30",
+            30,
+            2,
+            [Int128(10) ** 29, -(Int128(10) ** 29), Int128(7)],
+        )
+    )
+    var flba = Type.FIXED_LEN_BYTE_ARRAY.value
+    var as_int: List[Int32] = [
+        Type.INT32.value,
+        Type.INT32.value,
+        Type.INT64.value,
+        flba,
+    ]
+    for mode in range(2):
+        var opts = WriterOptions()
+        opts.store_decimal_as_integer = mode == 1
+        var w = ParquetWriter(opts^)
+        w.write_batch(arena, cols)
+        var bytes = w^.finish()
+        var r = ParquetReader(bytes^)
+        var t = r.read_table()
+        ref tb = t.batches[0]
+        for c in range(len(cols)):
+            ref leaf = r.schema.leaves[c]
+            assert_equal(leaf.physical, as_int[c] if mode == 1 else flba)
+            assert_equal(leaf.arrow.id, AT_DECIMAL128)
+            ref src = arena.nodes[cols[c]]
+            assert_equal(leaf.arrow.precision, src.type.precision)
+            assert_equal(leaf.arrow.scale, src.type.scale)
+            ref got = tb.arena.nodes[tb.roots[c]]
+            assert_equal(got.length, 4)
+            assert_equal(got.null_count, 1)
+            assert_true(
+                Span(got.values)[0:48] == Span(src.values)[0:48], src.name
+            )
+            # Statistics are signed integers or big-endian bytes, both
+            # ordered: min and max come out of the same values.
+            var st = r.statistics(0, c)
+            assert_equal(Int(st.null_count), 1)
+    # A decimal(9, 2) holding ten digits does not fit an INT32.
+    var bad = ArrayArena()
+    var col = _decimal_column(bad, "x", 9, 2, [Int128(10000000000)])
+    var opts = WriterOptions()
+    opts.store_decimal_as_integer = True
+    var w = ParquetWriter(opts^)
+    with assert_raises(contains="does not fit its precision"):
+        w.write_batch(bad, [col])
+
+
+def test_reader_reads_integer_decimals() raises:
+    """The fixture pyarrow wrote with `store_decimal_as_integer`: INT32 and
+    INT64 decimals read as decimal128 of the same value."""
+    var r = ParquetReader.open("tests/fixtures/decimal_int.parquet")
+    assert_equal(r.schema.leaves[0].physical, Type.INT32.value)
+    assert_equal(r.schema.leaves[1].physical, Type.INT64.value)
+    var t = r.read_table()
+    ref tb = t.batches[0]
+    ref d32 = tb.arena.nodes[tb.roots[0]]
+    assert_equal(d32.type.precision, 4)
+    assert_equal(d32.type.scale, 1)
+    # -1.2 in row 1, -42.5 in row 4.
+    var u = UInt128(0)
+    for k in range(16):
+        u |= UInt128(d32.values[16 * 4 + k]) << UInt128(8 * k)
+    assert_true(bitcast[DType.int128](u) == Int128(-425))
 
 
 def main() raises:

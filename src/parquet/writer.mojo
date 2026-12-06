@@ -40,7 +40,10 @@ What it writes: Parquet 2.6 metadata with v1 data pages, `PLAIN` and
 structs, field ids, per-chunk statistics with the sort order each logical type
 requires, an `OffsetIndex` and a `ColumnIndex` per chunk, and key/value
 metadata. Decimals go out as `FIXED_LEN_BYTE_ARRAY(16)`, which is legal for
-every precision Arrow can hold.
+every precision Arrow can hold; with `WriterOptions.store_decimal_as_integer`
+those of precision 1 to 9 go out as `INT32` and 10 to 18 as `INT64`. A
+shredded Variant's `typed_value` decimals always do, as the shredding spec
+requires.
 """
 
 from arrow_mlake.arrow import (
@@ -161,6 +164,12 @@ struct WriterOptions(Copyable, Defaultable, Movable):
     var write_statistics: Bool
     var write_page_index: Bool
     var created_by: String
+    var store_decimal_as_integer: Bool
+    """Write `decimal128` columns of precision 1 to 9 as `INT32` and 10 to 18
+    as `INT64`, rather than `FIXED_LEN_BYTE_ARRAY(16)`. Off by default. The
+    column is annotated `DECIMAL(precision, scale)` either way. Decimals in a
+    shredded Variant's `typed_value` use the integer types whatever this
+    says, as the shredding spec requires."""
     var num_workers: Int
     """Threads that encode a row group: `1` (the default) encodes on the
     calling thread, `0` means one per core.
@@ -180,6 +189,7 @@ struct WriterOptions(Copyable, Defaultable, Movable):
         self.write_statistics = True
         self.write_page_index = True
         self.created_by = String(CREATED_BY)
+        self.store_decimal_as_integer = False
         self.num_workers = 1
 
     def __init__(out self, *, copy: Self):
@@ -191,6 +201,7 @@ struct WriterOptions(Copyable, Defaultable, Movable):
         self.write_statistics = copy.write_statistics
         self.write_page_index = copy.write_page_index
         self.created_by = copy.created_by.copy()
+        self.store_decimal_as_integer = copy.store_decimal_as_integer
         self.num_workers = copy.num_workers
 
     def __init__(out self, *, deinit move: Self):
@@ -202,6 +213,7 @@ struct WriterOptions(Copyable, Defaultable, Movable):
         self.write_statistics = move.write_statistics
         self.write_page_index = move.write_page_index
         self.created_by = move.created_by^
+        self.store_decimal_as_integer = move.store_decimal_as_integer
         self.num_workers = move.num_workers
 
 
@@ -335,6 +347,16 @@ def physical_for(t: ArrowType) raises -> Tuple[Int32, Int]:
     ):
         return (Type.BYTE_ARRAY.value, 0)
     raise Error(String("parquet.writer: cannot write Arrow type ", String(t)))
+
+
+def _integer_decimal_physical(t: ArrowType) raises -> Tuple[Int32, Int]:
+    """`INT32` for a decimal of precision up to 9, `INT64` up to 18, and what
+    `physical_for` says above that."""
+    if t.precision >= 1 and t.precision <= 9:
+        return (Type.INT32.value, 0)
+    if t.precision >= 10 and t.precision <= 18:
+        return (Type.INT64.value, 0)
+    return physical_for(t)
 
 
 def _time_unit(unit: Int) -> TimeUnit:
@@ -472,8 +494,11 @@ def _build_node(
     parent_def: Int,
     parent_rep: Int,
     mut path: List[String],
+    int_decimals: Bool,
 ) raises -> Int:
     """Build the writer node for one Arrow array, appending its schema elements.
+    With `int_decimals` a decimal leaf of precision up to 18 becomes an `INT32`
+    or `INT64` column; anything under a Variant group is built that way.
     """
     ref a = arena.nodes[node]
     var w = WNode()
@@ -491,11 +516,14 @@ def _build_node(
     if id == AT_STRUCT:
         w.kind = WN_STRUCT
         var group = _elem(name^, rep, len(a.children), a.field_id)
+        var kid_int_decimals = int_decimals
         if a.type.extension == VARIANT_EXTENSION:
             # A Variant: the struct's `metadata` and `value` children — and
             # a shredded one's `typed_value` tree — go out as they are,
-            # under the `VARIANT` annotation.
+            # under the `VARIANT` annotation. The shredding spec puts
+            # decimal4 and decimal8 in INT32 and INT64 columns.
             check_variant_for_write(arena, node)
+            kid_int_decimals = True
             var vt = VariantType()
             vt.specification_version = Int8(1)
             var lt = LogicalType()
@@ -514,6 +542,7 @@ def _build_node(
                 w_def(s, me),
                 parent_rep,
                 path,
+                kid_int_decimals,
             )
             s.nodes[me].children.append(kid)
         _ = path.pop()
@@ -568,6 +597,7 @@ def _build_node(
                         edef,
                         erep,
                         path,
+                        int_decimals,
                     )
                 )
             var entry_node = WNode()
@@ -582,7 +612,14 @@ def _build_node(
             s.nodes[me].children.append(len(s.nodes) - 1)
         else:
             var kid = _build_node(
-                s, arena, child, String("element"), edef, erep, path
+                s,
+                arena,
+                child,
+                String("element"),
+                edef,
+                erep,
+                path,
+                int_decimals,
             )
             s.nodes[me].children.append(kid)
         _ = path.pop()
@@ -591,6 +628,8 @@ def _build_node(
 
     # A primitive leaf.
     var phys = physical_for(a.type)
+    if int_decimals and id == AT_DECIMAL128:
+        phys = _integer_decimal_physical(a.type)
     w.kind = WN_PRIM
     w.leaf = len(s.leaves)
     var el = _elem(name.copy(), rep, -1, a.field_id)
@@ -620,9 +659,10 @@ def w_def(s: WriteSchema, node: Int) -> Int:
 
 
 def build_write_schema(
-    arena: ArrayArena, roots: List[Int]
+    arena: ArrayArena, roots: List[Int], store_decimal_as_integer: Bool = False
 ) raises -> WriteSchema:
-    """Derive the Parquet schema from the Arrow arrays that will be written."""
+    """Derive the Parquet schema from the Arrow arrays that will be written.
+    `store_decimal_as_integer` is `WriterOptions`' option of that name."""
     var s = WriteSchema()
     s.elements.append(
         _elem(
@@ -632,7 +672,16 @@ def build_write_schema(
     var path = List[String]()
     for r in roots:
         s.roots.append(
-            _build_node(s, arena, r, arena.nodes[r].name.copy(), 0, 0, path)
+            _build_node(
+                s,
+                arena,
+                r,
+                arena.nodes[r].name.copy(),
+                0,
+                0,
+                path,
+                store_decimal_as_integer,
+            )
         )
     return s^
 
@@ -673,6 +722,30 @@ def _read_le(buf: List[UInt8], at: Int, n: Int) -> UInt64:
     return v
 
 
+def _append_decimal_int(
+    mut out: PhysBuffer, leaf: WLeaf, a: ArrayData, i: Int
+) raises:
+    """Decimal `i` of `a` as the little-endian `INT32` or `INT64` its leaf
+    holds; raises if it does not fit there."""
+    var u = UInt128(0)
+    for k in range(16):
+        u |= UInt128(a.values[i * 16 + k]) << UInt128(8 * k)
+    var x = bitcast[DType.int128](u)
+    var n = 4 if leaf.physical == Type.INT32.value else 8
+    var lim = Int128(1) << Int128(8 * n - 1)
+    if x < -lim or x >= lim:
+        raise Error(
+            String(
+                "parquet.writer: decimal in column '",
+                a.name,
+                "' does not fit its precision ",
+                a.type.precision,
+            )
+        )
+    _put_le(out.bytes, UInt64(u & UInt128(0xFFFFFFFFFFFFFFFF)), n)
+    out.count += 1
+
+
 def append_physical(
     mut out: PhysBuffer, leaf: WLeaf, a: ArrayData, i: Int
 ) raises:
@@ -692,6 +765,12 @@ def append_physical(
         out.append_bytes(Span(a.values)[lo:hi])
         return
     if id == AT_DECIMAL128:
+        if (
+            leaf.physical == Type.INT32.value
+            or leaf.physical == Type.INT64.value
+        ):
+            _append_decimal_int(out, leaf, a, i)
+            return
         # Arrow stores decimals little-endian; Parquet's FLBA wants big-endian.
         for k in range(16):
             out.bytes.append(a.values[i * 16 + 15 - k])
@@ -2036,7 +2115,9 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
             raise Error("parquet.writer: a batch needs at least one column")
         check_variant_values(arena, roots)
         if not self._started:
-            self.schema = build_write_schema(arena, roots)
+            self.schema = build_write_schema(
+                arena, roots, self.options.store_decimal_as_integer
+            )
             var magic = List[UInt8]()
             magic.extend(StringSpan("PAR1").as_bytes())
             self._push(magic^)
