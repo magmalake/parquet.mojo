@@ -492,8 +492,9 @@ def _build_node(
         w.kind = WN_STRUCT
         var group = _elem(name^, rep, len(a.children), a.field_id)
         if a.type.extension == VARIANT_EXTENSION:
-            # An unshredded Variant: the struct's `metadata` and `value`
-            # children go out as they are, under the `VARIANT` annotation.
+            # A Variant: the struct's `metadata` and `value` children — and
+            # a shredded one's `typed_value` tree — go out as they are,
+            # under the `VARIANT` annotation.
             check_variant_for_write(arena, node)
             var vt = VariantType()
             vt.specification_version = Int8(1)

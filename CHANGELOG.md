@@ -13,6 +13,7 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 ### Added
 
 - Reads and writes the Variant type (shredded columns unshredded on read), with a codec in `parquet.variant`.
+- Writes shredded Variant columns: `parquet.variant_shred.shred_variant` with a `VariantShredding` shape.
 
 ## [0.15.3] - 2026-12-02
 
