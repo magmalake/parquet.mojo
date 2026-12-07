@@ -10,6 +10,8 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-07
+
 ### Added
 
 - Reads and writes the Variant type (shredded columns unshredded on read), with a codec in `parquet.variant`.
