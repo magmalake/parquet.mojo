@@ -131,7 +131,9 @@ def page_span[origin: ImmOrigin](data: Span[UInt8, _]) -> Span[UInt8, origin]:
 
 def sized_scratch[
     origin: MutOrigin
-](ref[origin] scratch: List[UInt8], n: Int) -> Span[UInt8, origin]:
+](ref[origin] scratch: List[UInt8], n: Int) -> Span[
+    UInt8, origin_of(scratch[0])
+]:
     """`scratch`, resized to exactly `n` bytes and ready to be written over.
 
     Grows in place and never shrinks the allocation, which is what

@@ -8,7 +8,7 @@ mojo build tools/write_fixtures.mojo -I src -I tests \
     -I ../snappy.mojo/src -I ../deflate.mojo/src -o build/write-fixtures
 ./build/write-fixtures > /dev/null
 VENV="${TMPDIR:-/tmp}/parquet-mojo-fixtures-venv"
-uv venv --quiet --allow-existing "$VENV" 2>/dev/null || uv venv --quiet "$VENV"
+uv venv --quiet --python 3.14 --allow-existing "$VENV" 2>/dev/null || uv venv --quiet --python 3.14 "$VENV"
 VIRTUAL_ENV="$VENV" uv pip install --quiet 'pyarrow>=21,<26' 'duckdb>=2,<3'
 "$VENV/bin/python" tools/verify_written.py
 "$VENV/bin/python" tools/verify_variant.py

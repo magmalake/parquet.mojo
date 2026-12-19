@@ -161,7 +161,7 @@ struct PhysBuffer(Copyable, Defaultable, Movable):
         self.bytes.extend(Span(other.bytes))
         self.count += other.count
 
-    def value_span(self, i: Int) -> Span[UInt8, origin_of(self.bytes)]:
+    def value_span(self, i: Int) -> Span[UInt8, origin_of(self.bytes[0])]:
         """The bytes of value `i` — `PK_VAR` or `PK_FIXED` only."""
         if self.kind == PK_VAR:
             return Span(self.bytes)[self.offsets[i] : self.offsets[i + 1]]
