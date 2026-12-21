@@ -15,6 +15,7 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 - Builds with pixi-build-mojo 0.3, pinned to `0.3.*`. The package stays a
   precompiled `.mojoc` (`pkg.format = "precompiled"`); 0.3 would otherwise
   ship the sources as a noarch package and reject `pkg.extra-args`.
+- Pins arrow-mlake-mojo 0.5.2, threads-mojo 0.7.5, thrift-mojo 0.2.5, hashes-mojo 0.2.5, snappy-mojo 0.2.5, deflate-mojo 0.3.5, zstd-mojo 0.4.4, lz4-mojo 0.2.5, brotli-mojo 0.2.5 and bench.mojo 8f8e7a2.
 
 ## [0.16.1] - 2026-12-19
 
