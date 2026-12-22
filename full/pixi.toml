@@ -33,28 +33,28 @@ format = "precompiled"
 extra-args = ["-I", "$PREFIX/lib/mojo"]
 
 [package.host-dependencies]
-mojo-compiler = "==1.3.0"
+mojo-compiler = "==1.4.0.dev2026122109"
 # The root package of this same repository, at the commit being built. A path
 # inside the repo resolves for every consumer, and the two tins never need
 # re-pinning against each other.
 parquet-mojo = { path = ".." }
 # Imported directly by src/parquet_full: every sibling a package uses has to be
 # declared, not inherited through parquet-mojo.
-snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "861a8ae0a136eb8300fc35eab671826b65bb22a4" }
-thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "17d54dd01546e0cfd0f2e60ee163decfdaa3b5a4" }
+snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "657690aff483669f797c372a78c1a22b20d8f9ae" }
+thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "4c4c41b24868bf3799773640cfe01b25ee2bbfe1" }
 # The reason this tin exists: three dlopen'd C libraries.
-zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "704a0f866e2adba20c981bfd419b4fbf9d1b4c68" }
-lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "4941b29ef43a54e0fb71556761a815a83e1248eb" }
-brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "92c35906846b3a6be2efb9aef64f3c56c025f8bf" }
+zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "e2f97d669c934778e40c7d127b6a1592d32cdf1b" }
+lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "2b8b30064014edc7add6ba8dfccbb643e4b32390" }
+brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "0212c679786f3fd0f23483ab9b29bde2b9200d7c" }
 
 [package.build-dependencies]
-mojo-compiler = "==1.3.0"
+mojo-compiler = "==1.4.0.dev2026122109"
 
 [package.run-dependencies]
-mojo-compiler = "==1.3.0"
+mojo-compiler = "==1.4.0.dev2026122109"
 parquet-mojo = { path = ".." }
-snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "861a8ae0a136eb8300fc35eab671826b65bb22a4" }
-thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "17d54dd01546e0cfd0f2e60ee163decfdaa3b5a4" }
-zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "704a0f866e2adba20c981bfd419b4fbf9d1b4c68" }
-lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "4941b29ef43a54e0fb71556761a815a83e1248eb" }
-brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "92c35906846b3a6be2efb9aef64f3c56c025f8bf" }
+snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "657690aff483669f797c372a78c1a22b20d8f9ae" }
+thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "4c4c41b24868bf3799773640cfe01b25ee2bbfe1" }
+zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "e2f97d669c934778e40c7d127b6a1592d32cdf1b" }
+lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "2b8b30064014edc7add6ba8dfccbb643e4b32390" }
+brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "0212c679786f3fd0f23483ab9b29bde2b9200d7c" }
