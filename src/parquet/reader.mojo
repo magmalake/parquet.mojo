@@ -260,7 +260,7 @@ def _intersect_ranges(
     return out^
 
 
-comptime FileBytes = Span[UInt8, ImmUntrackedOrigin]
+comptime FileBytes = Span[UInt8, ImmUnsafeUntrackedOrigin]
 """How `ParquetReader` holds the file, whether or not it owns the bytes.
 
 The origin is untracked because a borrowing reader has no lifetime relation

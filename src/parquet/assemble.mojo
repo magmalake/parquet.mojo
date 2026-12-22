@@ -447,7 +447,7 @@ def _fill_leaf[
             # Eight bytes of "all valid" at a time: the overwhelmingly common
             # shape, and the whole reason this is cheaper than a bit test.
             if (b & 7) == 0 and b + 8 <= nbytes:
-                if vb8.unsafe_load[alignment=1](b >> 3) == UInt64.MAX:
+                if vb8.unsafe_load[alignment=1](b >> 3) == UInt64.max:
                     if start < 0:
                         start = b << 3
                     b += 8
