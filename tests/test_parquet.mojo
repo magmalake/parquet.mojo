@@ -2031,12 +2031,12 @@ def test_bloom_filter() raises:
 
 
 def _word(addr: Int, i: Int) -> Int64:
-    var p = Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=addr)
+    var p = Pointer[Int64, MutUnsafeUntrackedOrigin](unsafe_from_address=addr)
     return p[unsafe_offset=i]
 
 
 def _cstring(addr: Int) -> String:
-    var p = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=addr)
+    var p = Pointer[UInt8, ImmUnsafeUntrackedOrigin](unsafe_from_address=addr)
     return String(unsafe_from_utf8_ptr=p)
 
 
@@ -2080,7 +2080,7 @@ def test_c_data_interface_buffers() raises:
     assert_equal(_word(e.array, 1), 2)  # two nulls
     var bufs = Int(_word(e.array, 5))
     assert_true(_word(bufs, 0) != 0)  # validity present
-    var values = Pointer[Int64, ImmUntrackedOrigin](
+    var values = Pointer[Int64, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(_word(bufs, 1))
     )
     assert_equal(values[unsafe_offset=0], -9223372036854775808)
@@ -2091,7 +2091,7 @@ def test_c_data_interface_buffers() raises:
     assert_equal(_cstring(Int(_word(e2.schema, 0))), "u")
     assert_equal(_word(e2.array, 3), 3)  # validity, offsets, data
     var b2 = Int(_word(e2.array, 5))
-    var offs = Pointer[Int32, ImmUntrackedOrigin](
+    var offs = Pointer[Int32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(_word(b2, 1))
     )
     assert_equal(offs[unsafe_offset=0], 0)
@@ -2113,7 +2113,7 @@ def test_c_data_interface_extension_metadata() raises:
     assert_equal(_cstring(Int(_word(e.schema, 0))), "w:16")
     var md = Int(_word(e.schema, 2))
     assert_true(md != 0, "uuid column should carry extension metadata")
-    var p = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=md)
+    var p = Pointer[UInt8, ImmUnsafeUntrackedOrigin](unsafe_from_address=md)
     var n_keys = (
         Int(p[unsafe_offset=0])
         | (Int(p[unsafe_offset=1]) << 8)
@@ -2251,7 +2251,9 @@ def test_the_round_trip_check_catches_a_corrupted_buffer() raises:
     # One byte of the int64 values buffer.
     var pair = exported_pair(batch.arena, batch.roots[0])
     var values = buffer_address(pair[0], 1)
-    var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=values)
+    var vp = Pointer[UInt8, MutUnsafeUntrackedOrigin](
+        unsafe_from_address=values
+    )
     vp[unsafe_offset=9] ^= 0x40
     var owned = ImportedArray(pair[0], pair[1])
     var back = ArrayArena()
@@ -2263,7 +2265,9 @@ def test_the_round_trip_check_catches_a_corrupted_buffer() raises:
     # One validity bit of the same column.
     var pair2 = exported_pair(batch.arena, batch.roots[0])
     var validity = buffer_address(pair2[0], 0)
-    var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=validity)
+    var bp = Pointer[UInt8, MutUnsafeUntrackedOrigin](
+        unsafe_from_address=validity
+    )
     bp[unsafe_offset=0] ^= 0x01
     var owned2 = ImportedArray(pair2[0], pair2[1])
     var back2 = ArrayArena()
@@ -2275,7 +2279,7 @@ def test_the_round_trip_check_catches_a_corrupted_buffer() raises:
     # One offset of the utf8 column, which moves a string boundary.
     var pair3 = exported_pair(batch.arena, batch.roots[1])
     var offs = buffer_address(pair3[0], 1)
-    var op = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=offs)
+    var op = Pointer[Int32, MutUnsafeUntrackedOrigin](unsafe_from_address=offs)
     op[unsafe_offset=2] += 1
     var owned3 = ImportedArray(pair3[0], pair3[1])
     var back3 = ArrayArena()

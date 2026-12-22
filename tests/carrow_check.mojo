@@ -198,8 +198,8 @@ def permuted_arena(
     return (out^, n - 1 - root)
 
 
-def _words(addr: Int) -> Pointer[Int64, MutUntrackedOrigin]:
-    return Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=addr)
+def _words(addr: Int) -> Pointer[Int64, MutUnsafeUntrackedOrigin]:
+    return Pointer[Int64, MutUnsafeUntrackedOrigin](unsafe_from_address=addr)
 
 
 def exported_pair(arena: ArrayArena, root: Int) raises -> Tuple[Int, Int]:

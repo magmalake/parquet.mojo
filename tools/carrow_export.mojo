@@ -15,10 +15,10 @@ from parquet import ParquetReader, export_c
 
 @export("pq_export_column")
 def pq_export_column(
-    path: Pointer[UInt8, ImmUntrackedOrigin],
+    path: Pointer[UInt8, ImmUnsafeUntrackedOrigin],
     col: Int32,
-    arr_out: Pointer[UInt8, MutUntrackedOrigin],
-    sch_out: Pointer[UInt8, MutUntrackedOrigin],
+    arr_out: Pointer[UInt8, MutUnsafeUntrackedOrigin],
+    sch_out: Pointer[UInt8, MutUnsafeUntrackedOrigin],
 ) abi("C") -> Int32:
     """Export column `col` of the NUL-terminated file `path`.
 
@@ -36,8 +36,12 @@ def pq_export_column(
             return -1
         var e = export_c(batch.arena, batch.roots[ci])
         var raw = e.into_raw()
-        var a = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=raw[0])
-        var s = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=raw[1])
+        var a = Pointer[UInt8, ImmUnsafeUntrackedOrigin](
+            unsafe_from_address=raw[0]
+        )
+        var s = Pointer[UInt8, ImmUnsafeUntrackedOrigin](
+            unsafe_from_address=raw[1]
+        )
         for i in range(80):
             arr_out[unsafe_offset=i] = a[unsafe_offset=i]
         for i in range(72):
