@@ -12,3 +12,4 @@ uv venv --quiet --python 3.14 --allow-existing "$VENV" 2>/dev/null || uv venv --
 VIRTUAL_ENV="$VENV" uv pip install --quiet 'pyarrow>=21,<26' 'duckdb>=2,<3'
 "$VENV/bin/python" tools/verify_written.py
 "$VENV/bin/python" tools/verify_variant.py
+"$VENV/bin/python" tools/verify_bloom.py

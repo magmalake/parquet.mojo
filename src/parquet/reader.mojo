@@ -36,8 +36,14 @@ from arrow_mlake.batch import (
     array_str_into,
 )
 from parquet.assemble import LeafSlice, build_field
+from parquet.bloom import MAX_BLOOM_BYTES, BloomFilter, parse_bloom_filter
 from parquet.codec import CodecSet, DefaultCodecs
-from parquet.encoding import MAX_ARROW_VAR_BYTES, PK_VAR
+from parquet.encoding import (
+    MAX_ARROW_VAR_BYTES,
+    PK_VAR,
+    PhysBuffer,
+    decode_plain,
+)
 from parquet.page import (
     ColumnData,
     PageWindow,
@@ -53,6 +59,7 @@ from parquet.stats import (
     decode_stats,
 )
 from parquet.variant import VARIANT_EXTENSION
+from parquet.writer import CREATED_BY_PREFIX
 from std.memory import unsafe_memcpy
 from std.os.path import getsize
 from threads import num_cpus, parallel_for
@@ -60,10 +67,13 @@ from thrift import (
     FOOTER_TRAILER_SIZE,
     ColumnIndex,
     ColumnMetaData,
+    Encoding,
     FileMetaData,
     OffsetIndex,
+    PageType,
     TCompactProtocolReader,
     read_footer,
+    read_page_header,
     read_parquet_file,
 )
 
@@ -119,6 +129,59 @@ def _want_range(mut starts: List[Int], mut ends: List[Int], at: Int, n: Int):
         k -= 1
     starts.insert(k, at)
     ends.insert(k, at + n)
+
+
+def _is_dictionary(e: Encoding) -> Bool:
+    return e == Encoding.PLAIN_DICTIONARY or e == Encoding.RLE_DICTIONARY
+
+
+def all_pages_dictionary_encoded(
+    cm: ColumnMetaData, created_by: StringSpan
+) -> Bool:
+    """Is every data page of this chunk certainly dictionary-encoded, so that
+    the dictionary page holds every value the chunk has?
+
+    A writer may start a chunk with a dictionary and fall back to another
+    encoding part way, so the presence of a dictionary proves nothing.
+    `encoding_stats` counts the pages by encoding and decides. Without it:
+
+    - format 1.0 names, as parquet-mr's own reader has it: `PLAIN_DICTIONARY`
+      is listed, and besides it nothing but the level encodings;
+    - a file this library wrote, whose chunks are dictionary-encoded whole or
+      not at all.
+
+    `RLE_DICTIONARY` from any other writer is not enough: it is listed next to
+    the `PLAIN` of the dictionary page itself, fallback or not.
+    """
+    if cm.encoding_stats:
+        var some = False
+        for st in cm.encoding_stats.value():
+            if (
+                st.page_type != PageType.DATA_PAGE
+                and st.page_type != PageType.DATA_PAGE_V2
+            ):
+                continue
+            if st.count <= 0:
+                continue
+            if not _is_dictionary(st.encoding):
+                return False
+            some = True
+        return some
+    var v1 = False
+    var v2 = False
+    var plain = False
+    for e in cm.encodings:
+        if e == Encoding.PLAIN_DICTIONARY:
+            v1 = True
+        elif e == Encoding.RLE_DICTIONARY:
+            v2 = True
+        elif e == Encoding.PLAIN:
+            plain = True
+        elif e != Encoding.RLE and e != Encoding.BIT_PACKED:
+            return False
+    if v2:
+        return not v1 and created_by.startswith(CREATED_BY_PREFIX)
+    return v1 and not plain
 
 
 def footer_start_of(size: Int, tail: Span[UInt8, _]) -> Int:
@@ -1131,6 +1194,10 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
     """
     var _pages_read: Int
     """Data pages decoded since the last `rewind`. See `pages_read`."""
+    var fetch_bloom_filters: Bool
+    """Whether `needed_byte_ranges` lists the projected chunks' bloom filters.
+    Decoding never reads them: turn this off when nothing will probe them
+    after the fetch."""
 
     def __init__(out self, var data: List[UInt8]) raises:
         """Take ownership of the file bytes."""
@@ -1183,6 +1250,7 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
         self._row_index = List[_RowIndex]()
         self._prefetched = List[_RowGroupData]()
         self._pages_read = 0
+        self.fetch_bloom_filters = True
 
     def __init__(out self, *, deinit move: Self):
         self._owned = move._owned^
@@ -1208,6 +1276,7 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
         self._row_index = move._row_index^
         self._prefetched = move._prefetched^
         self._pages_read = move._pages_read
+        self.fetch_bloom_filters = move.fetch_bloom_filters
 
     @staticmethod
     def open(path: StringSpan) raises -> Self:
@@ -1375,6 +1444,8 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
                 _want_range(
                     starts, ends, chunk_start(cm), Int(cm.total_compressed_size)
                 )
+                if not self.fetch_bloom_filters:
+                    continue
                 # A bloom filter is only read when a caller asks for one, and
                 # its length is optional in the metadata — so it is fetched
                 # when the file says how long it is and skipped when it does
@@ -1486,6 +1557,137 @@ struct ParquetReader[Codecs: CodecSet = DefaultCodecs](Movable):
         var ci = ColumnIndex()
         ci.read(p)
         return ci^
+
+    # ── what a chunk may contain ───────────────────────────────────────────
+    #
+    # A bloom filter or a dictionary can prove that a value is not in a chunk
+    # whose min/max straddle it. Each comes as a pair: where its bytes are,
+    # for a caller that fetches ranges and `fill_range`s them, and its
+    # contents, once they are there.
+
+    def bloom_filter_range(
+        self, rg: Int, leaf: Int
+    ) raises -> Optional[Tuple[Int, Int]]:
+        """The `(offset, length)` that holds a chunk's bloom filter, or `None`
+        when it has none.
+
+        `bloom_filter_length` is newer than bloom filters and older files lack
+        it. Then the length is an upper bound: as far as the next thing the
+        footer says is in the file.
+        """
+        ref chunk = self.meta.row_groups[rg].columns[leaf]
+        if not chunk.meta_data:
+            return None
+        ref cm = chunk.meta_data.value()
+        if not cm.bloom_filter_offset:
+            return None
+        var off = Int(cm.bloom_filter_offset.value())
+        var size = len(self.data)
+        if off < 4 or off >= size:
+            return None
+        var n: Int
+        if cm.bloom_filter_length:
+            n = Int(cm.bloom_filter_length.value())
+        else:
+            n = self._next_structure(off) - off
+        if n <= 0 or off + n > size or n > MAX_BLOOM_BYTES + 1024:
+            return None
+        return (off, n)
+
+    def _next_structure(self, off: Int) -> Int:
+        """The lowest offset above `off` where the footer places something."""
+        var size = len(self.data)
+        var end = footer_start_of(size, self.data[size - 8 : size])
+        for g in range(len(self.meta.row_groups)):
+            for c in range(len(self.meta.row_groups[g].columns)):
+                ref chunk = self.meta.row_groups[g].columns[c]
+                var at = List[Int]()
+                if chunk.offset_index_offset:
+                    at.append(Int(chunk.offset_index_offset.value()))
+                if chunk.column_index_offset:
+                    at.append(Int(chunk.column_index_offset.value()))
+                if chunk.meta_data:
+                    ref cm = chunk.meta_data.value()
+                    at.append(chunk_start(cm))
+                    if cm.bloom_filter_offset:
+                        at.append(Int(cm.bloom_filter_offset.value()))
+                for a in at:
+                    if a > off and a < end:
+                        end = a
+        return end
+
+    def bloom_filter(self, rg: Int, leaf: Int) raises -> Optional[BloomFilter]:
+        """A chunk's bloom filter, or `None` when it has none.
+
+        Raises on one that is corrupt or uses an algorithm, hash or
+        compression this library does not know. On a reader over a sparse
+        buffer, `bloom_filter_range` has to be filled first.
+        """
+        var at = self.bloom_filter_range(rg, leaf)
+        if not at:
+            return None
+        var off = at.value()[0]
+        return parse_bloom_filter(self.data[off : off + at.value()[1]])
+
+    def dictionary_range(
+        self, rg: Int, leaf: Int
+    ) raises -> Optional[Tuple[Int, Int]]:
+        """The `(offset, length)` of a chunk's dictionary page, only when the
+        dictionary certainly holds every non-null value of the chunk (see
+        `all_pages_dictionary_encoded`); `None` otherwise."""
+        ref chunk = self.meta.row_groups[rg].columns[leaf]
+        if not chunk.meta_data or self.schema.leaves[leaf].in_variant:
+            return None
+        ref cm = chunk.meta_data.value()
+        if not cm.dictionary_page_offset:
+            return None
+        var off = Int(cm.dictionary_page_offset.value())
+        var end = Int(cm.data_page_offset)
+        if off < 4 or end <= off or end > len(self.data):
+            return None
+        if not all_pages_dictionary_encoded(cm, self.created_by()):
+            return None
+        return (off, end - off)
+
+    def dictionary_values(
+        self, rg: Int, leaf: Int
+    ) raises -> Optional[PhysBuffer]:
+        """The distinct values of a chunk, in their physical representation,
+        or `None` when `dictionary_range` is. Nulls are not among them. On a
+        reader over a sparse buffer, `dictionary_range` has to be filled
+        first."""
+        var at = self.dictionary_range(rg, leaf)
+        if not at:
+            return None
+        var off = at.value()[0]
+        var page = self.data[off : off + at.value()[1]]
+        var hdr = read_page_header(page, 0)
+        ref ph = hdr[0]
+        var csize = Int(ph.compressed_page_size)
+        var usize = Int(ph.uncompressed_page_size)
+        if (
+            ph.type_ != PageType.DICTIONARY_PAGE
+            or not ph.dictionary_page_header
+            or csize < 0
+            or usize < 0
+            or hdr[1] + csize > len(page)
+        ):
+            raise Error("parquet: no dictionary page where the footer says")
+        ref dh = ph.dictionary_page_header.value()
+        if (
+            dh.encoding != Encoding.PLAIN
+            and dh.encoding != Encoding.PLAIN_DICTIONARY
+        ):
+            raise Error("parquet: the dictionary page is not PLAIN")
+        ref cm = self.meta.row_groups[rg].columns[leaf].meta_data.value()
+        var scratch = List[UInt8]()
+        var raw = Self.Codecs.decompress(
+            cm.codec.value, page[hdr[1] : hdr[1] + csize], usize, scratch
+        )
+        ref lc = self.schema.leaves[leaf]
+        return decode_plain(
+            lc.physical, lc.type_length, raw, Int(dh.num_values)
+        )
 
     # ── projection ─────────────────────────────────────────────────────────
 

@@ -58,7 +58,13 @@ from arrow_mlake.arrow import (
     bit_get,
     unit_name,
 )
-from parquet.bloom import BloomFilter, read_bloom_filter
+from parquet.bloom import (
+    BloomFilter,
+    BloomFilterOptions,
+    bloom_filter_bytes,
+    parse_bloom_filter,
+    read_bloom_filter,
+)
 from arrow_mlake.batch import (
     RecordBatch,
     array_bool,

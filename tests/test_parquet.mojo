@@ -95,7 +95,8 @@ from parquet import (
 )
 from parquet.page import PageWindow, chunk_start, read_column_chunk
 from parquet.rle_encode import encode_hybrid, encode_levels
-from parquet.writer import DICT_MAX_VALUES
+from parquet.reader import all_pages_dictionary_encoded
+from parquet.writer import CREATED_BY, DICT_MAX_VALUES
 from parquet.bitio import (
     HYBRID_BLOCK,
     HybridDecoder,
@@ -105,7 +106,14 @@ from parquet.bitio import (
     unpack_msb,
     zigzag_decode,
 )
-from parquet.bloom import read_bloom_filter
+from parquet.bloom import (
+    BLOOM_BLOCK_BYTES,
+    BloomFilter,
+    BloomFilterOptions,
+    bloom_filter_bytes,
+    parse_bloom_filter,
+    read_bloom_filter,
+)
 from parquet.encoding import (
     PK_FIXED,
     PK_VAR,
@@ -173,6 +181,7 @@ from std.testing import (
 )
 from thrift import (
     ColumnMetaData,
+    PageEncodingStats,
     CompressionCodec,
     ConvertedType,
     DataPageHeader,
@@ -2025,6 +2034,358 @@ def test_bloom_filter() raises:
             )
         )
     )
+
+
+def test_bloom_insert_all_hashes_like_xxh64() raises:
+    """`insert_all` has its own XXH64 for 4, 8 and 16 byte values. Each must
+    set exactly the bits the general hash does."""
+    for width in [4, 8, 12, 16]:
+        for i in range(300):
+            var v = List[UInt8]()
+            for k in range(width):
+                v.append(UInt8((i * 131 + k * 89 + i * k) & 0xFF))
+            var values = PhysBuffer(PK_FIXED, width)
+            values.bytes.extend(Span(v))
+            values.count = 1
+            var fast = BloomFilter.sized(1 << 14)
+            fast.insert_all(values)
+            var slow = BloomFilter.sized(1 << 14)
+            slow.insert_bytes(Span(v))
+            _same_bytes(fast.bits, slow.bits, String(width, " bytes, ", i))
+
+
+def test_bloom_filter_sizes() raises:
+    # parquet-mr's optimalNumOfBits(1,000,000, 0.01) is 9,681,526 bits:
+    # 1,210,191 bytes, so 2 MiB, or 1 MiB under the default cap.
+    assert_equal(bloom_filter_bytes(1_000_000, 0.01, 1 << 24), 1 << 21)
+    assert_equal(bloom_filter_bytes(1_000_000, 0.01, 1 << 20), 1 << 20)
+    # A cap that is not a power of two rounds down to one.
+    assert_equal(bloom_filter_bytes(1_000_000, 0.01, 1_000_000), 1 << 19)
+    assert_equal(bloom_filter_bytes(1, 0.01, 1 << 20), BLOOM_BLOCK_BYTES)
+    assert_equal(bloom_filter_bytes(0, 0.01, 1 << 20), BLOOM_BLOCK_BYTES)
+    assert_true(
+        bloom_filter_bytes(10_000, 0.0001, 1 << 24)
+        > bloom_filter_bytes(10_000, 0.1, 1 << 24)
+    )
+
+
+def _bloom_on_every_leaf(name: StringSpan) raises -> List[BloomFilterOptions]:
+    """A filter for each leaf of a fixture, as our writer will name it."""
+    var probe = ParquetReader(_write_fixture(name, WriterOptions()))
+    var out = List[BloomFilterOptions]()
+    for leaf in probe.schema.leaves:
+        if leaf.physical != Type.BOOLEAN.value:
+            out.append(BloomFilterOptions(leaf.dotted()))
+    return out^
+
+
+def test_written_bloom_filters_have_no_false_negatives() raises:
+    """Every fixture written with a filter on every column that can have one:
+    every value of every chunk must be in its filter, whatever the type,
+    the nesting, and whether the chunk is dictionary-encoded."""
+    var probed = 0
+    var chunks = 0
+    for f in core_fixtures():
+        for dictionary in [True, False]:
+            var o = WriterOptions()
+            o.bloom_filters = _bloom_on_every_leaf(f)
+            o.use_dictionary = dictionary
+            o.row_group_size = 20_000 if f == "big" else 37
+            var bytes = _write_fixture(f, o.copy())
+            o.num_workers = 4
+            _same_bytes(_write_fixture(f, o^), bytes, String(f, " threaded"))
+            var r = ParquetReader(bytes.copy())
+            for g in range(r.num_row_groups()):
+                for c in range(len(r.schema.leaves)):
+                    ref leaf = r.schema.leaves[c]
+                    ref cm = r.meta.row_groups[g].columns[c].meta_data.value()
+                    var got = read_column_chunk[DefaultCodecs](
+                        Span(bytes), cm, leaf, True, PageWindow()
+                    )
+                    var bf = r.bloom_filter(g, c)
+                    if (
+                        leaf.physical == Type.BOOLEAN.value
+                        or got.values.count == 0
+                    ):
+                        assert_false(Bool(bf), String(f, " ", leaf.dotted()))
+                        continue
+                    assert_true(Bool(bf), String(f, " ", leaf.dotted()))
+                    assert_false(bf.value().is_empty())
+                    chunks += 1
+                    for i in range(got.values.count):
+                        probed += 1
+                        if not bf.value().might_contain_bytes(
+                            got.values.value_span(i)
+                        ):
+                            raise Error(
+                                String(f, ".", leaf.dotted(), " lost value ", i)
+                            )
+    assert_true(chunks > 500, String("only ", chunks, " filters"))
+    assert_true(probed > 500_000, String("only ", probed, " probes"))
+
+
+def test_written_bloom_filter_rate_and_place() raises:
+    """The false-positive rate is the one asked for, and turning filters on
+    changes nothing in front of them."""
+    var vals = List[Int64](capacity=100_000)
+    for i in range(100_000):
+        vals.append(Int64(i) * 7919)
+    var plain = _write_int64_column(Span(vals), WriterOptions())
+    var o = WriterOptions()
+    o.bloom_filters = [BloomFilterOptions("v")]
+    var bytes = _write_int64_column(Span(vals), o^)
+    var r = ParquetReader(bytes.copy())
+    ref cm = r.meta.row_groups[0].columns[0].meta_data.value()
+    var off = Int(cm.bloom_filter_offset.value())
+    assert_equal(off, chunk_start(cm) + Int(cm.total_compressed_size))
+    for k in range(off):
+        if bytes[k] != plain[k]:
+            raise Error(String("byte ", k, " moved"))
+    var bf = r.bloom_filter(0, 0).value().copy()
+    assert_equal(len(bf.bits), 1 << 17)
+    assert_equal(Int(cm.bloom_filter_length.value()), len(Span(bf.serialize())))
+    var hits = 0
+    for i in range(100_000):
+        if bf.might_contain_i64(Int64(i) * 7919 + 1):
+            hits += 1
+    assert_true(hits < 1_500, String(hits, " false positives in 100,000"))
+    # The page index still reads, from behind the filter.
+    assert_true(Bool(r.offset_index(0, 0)))
+
+
+def test_bloom_filters_shrink_to_the_distinct_values() raises:
+    """20,000 distinct values in 100,000: too many for a dictionary, and a
+    filter a quarter the size the value count alone would give."""
+    var vals = _cycled(20_000, 100_000)
+    var o = WriterOptions()
+    o.bloom_filters = [BloomFilterOptions("v")]
+    var r = ParquetReader(_write_int64_column(Span(vals), o^))
+    assert_false(Bool(r.dictionary_range(0, 0)))
+    var bf = r.bloom_filter(0, 0).value().copy()
+    assert_equal(len(bf.bits), 1 << 15)
+    assert_true(bf.false_positive_rate() <= 0.01)
+    # A halved filter is the filter the smaller size would have been.
+    var direct = BloomFilter.sized(1 << 15)
+    var hits = 0
+    for v in vals:
+        assert_true(bf.might_contain_i64(v))
+        var raw = List[UInt8]()
+        for k in range(8):
+            raw.append(UInt8((UInt64(v) >> UInt64(8 * k)) & 0xFF))
+        direct.insert_bytes(Span(raw))
+        if bf.might_contain_i64(v + 1):
+            hits += 1
+    _same_bytes(bf.bits, direct.bits, "shrunk")
+    assert_true(hits < 1_500, String(hits, " false positives"))
+
+    # An `ndv` is taken at its word.
+    var o2 = WriterOptions()
+    o2.bloom_filters = [BloomFilterOptions("v", ndv=100_000)]
+    var r2 = ParquetReader(_write_int64_column(Span(vals), o2^))
+    assert_equal(len(r2.bloom_filter(0, 0).value().bits), 1 << 17)
+
+
+def test_bloom_filter_ranges() raises:
+    """With and without the footer's `bloom_filter_length`."""
+    var o = WriterOptions()
+    o.bloom_filters = _bloom_on_every_leaf("primitives")
+    o.row_group_size = 3
+    var r = ParquetReader(_write_fixture("primitives", o^))
+    var seen = 0
+    for g in range(r.num_row_groups()):
+        for c in range(len(r.schema.leaves)):
+            var exact = r.bloom_filter_range(g, c)
+            if not exact:
+                continue
+            seen += 1
+            var want = r.bloom_filter(g, c).value().copy()
+            r.meta.row_groups[g].columns[
+                c
+            ].meta_data.value().bloom_filter_length = None
+            var bound = r.bloom_filter_range(g, c).value()
+            assert_equal(bound[0], exact.value()[0])
+            # The next filter, or the page index, starts where this one ends.
+            assert_equal(bound[1], exact.value()[1])
+            _same_bytes(
+                r.bloom_filter(g, c).value().bits, want.bits, "no length"
+            )
+    assert_true(seen > 10)
+
+    # `needed_byte_ranges` lists the filters unless told not to.
+    var o2 = WriterOptions()
+    o2.bloom_filters = [BloomFilterOptions("v")]
+    var r2 = ParquetReader(_write_int64_column(Span(_cycled(9, 99)), o2^))
+    var at = r2.bloom_filter_range(0, 0).value()
+    var covered = [False, False]
+    for pass_ in range(2):
+        r2.fetch_bloom_filters = pass_ == 0
+        for n in r2.needed_byte_ranges():
+            if n[0] <= at[0] and at[0] < n[0] + n[1]:
+                covered[pass_] = True
+    assert_true(covered[0])
+    assert_false(covered[1])
+
+
+def test_bad_bloom_filters_raise() raises:
+    var f = BloomFilter.sized(64)
+    f.insert_hash(12345)
+    var good = f.serialize()
+    assert_true(parse_bloom_filter(Span(good)).might_contain_hash(12345))
+    with assert_raises(contains="runs past"):
+        _ = parse_bloom_filter(Span(good)[: len(good) - 1])
+    with assert_raises():
+        var junk = List[UInt8](length=80, fill=0xFF)
+        _ = parse_bloom_filter(Span(junk))
+    with assert_raises():
+        _ = BloomFilter.sized(33)
+    assert_true(BloomFilter.sized(32).is_empty())
+
+    var vals = _cycled(10, 100)
+    var o = WriterOptions()
+    o.bloom_filters = [BloomFilterOptions("nope")]
+    with assert_raises(contains="no leaf column 'nope'"):
+        _ = _write_int64_column(Span(vals), o^)
+    for fpp in [0.0, 1.0, -1.0]:
+        var p = WriterOptions()
+        p.bloom_filters = [BloomFilterOptions("v", fpp=fpp)]
+        with assert_raises(contains="between 0 and 1"):
+            _ = _write_int64_column(Span(vals), p^)
+    var pr = _reader("primitives")
+    var t = pr.read_table()
+    for i in range(len(t.batches[0].roots)):
+        ref a = t.batches[0].arena.nodes[t.batches[0].roots[i]]
+        if a.type.id != AT_BOOL:
+            continue
+        var b = WriterOptions()
+        b.bloom_filters = [BloomFilterOptions(a.name)]
+        with assert_raises(contains="is BOOLEAN"):
+            _ = _write_fixture("primitives", b^)
+        return
+    raise Error("primitives has no boolean column")
+
+
+def test_bloom_filters_of_other_writers() raises:
+    """The two files of `tests/fixtures/bloom/`, nine types each: every value
+    of every chunk is in the filter pyarrow or DuckDB wrote for it, and hardly
+    any value of the next row group, which shares none, is."""
+    for writer in ["pyarrow", "duckdb"]:
+        var bytes = read_parquet_file(
+            String(FIXTURES, "bloom/", writer, ".parquet")
+        )
+        var r = ParquetReader(bytes.copy())
+        assert_equal(r.num_row_groups(), 3)
+        assert_equal(len(r.schema.leaves), 9)
+        for c in range(9):
+            var name = String(writer, " ", r.schema.leaves[c].dotted())
+            for g in range(3):
+                var bf = r.bloom_filter(g, c).value().copy()
+                for other in [g, (g + 1) % 3]:
+                    var values = (
+                        read_column_chunk[DefaultCodecs](
+                            Span(bytes),
+                            r.meta.row_groups[other]
+                            .columns[c]
+                            .meta_data.value(),
+                            r.schema.leaves[c],
+                            True,
+                            PageWindow(),
+                        )
+                    ).values.copy()
+                    assert_true(values.count > 1900, name)
+                    var hits = 0
+                    for i in range(values.count):
+                        if bf.might_contain_bytes(values.value_span(i)):
+                            hits += 1
+                    if other == g:
+                        assert_equal(hits, values.count, name)
+                    else:
+                        assert_true(
+                            hits < values.count // 20,
+                            String(name, ": ", hits, " false positives"),
+                        )
+
+
+def test_dictionary_values_are_the_chunk() raises:
+    """When `dictionary_values` answers, it holds every value of the chunk."""
+    var chunks = 0
+    for f in core_fixtures():
+        # As written by pyarrow, and by us.
+        for ours in [False, True]:
+            var bytes = fixture_bytes(f)
+            if ours:
+                bytes = _write_fixture(f, WriterOptions())
+            var r = ParquetReader(bytes.copy())
+            for g in range(r.num_row_groups()):
+                for c in range(len(r.schema.leaves)):
+                    var dict = r.dictionary_values(g, c)
+                    if not dict:
+                        continue
+                    chunks += 1
+                    ref d = dict.value()
+                    var known = Dict[String, Bool]()
+                    for i in range(d.count):
+                        known[hex_of(d.value_span(i))] = True
+                    ref cm = r.meta.row_groups[g].columns[c].meta_data.value()
+                    var got = read_column_chunk[DefaultCodecs](
+                        Span(bytes),
+                        cm,
+                        r.schema.leaves[c],
+                        True,
+                        PageWindow(),
+                    )
+                    for i in range(got.values.count):
+                        if hex_of(got.values.value_span(i)) not in known:
+                            raise Error(String(f, " ", c, " value ", i))
+    assert_true(chunks > 40, String("only ", chunks, " dictionaries"))
+
+
+def _page_stats(
+    kind: PageType, encoding: Encoding, count: Int
+) -> PageEncodingStats:
+    var st = PageEncodingStats()
+    st.page_type = kind
+    st.encoding = encoding
+    st.count = Int32(count)
+    return st^
+
+
+def test_all_pages_dictionary_encoded() raises:
+    var cm = ColumnMetaData()
+    # By `encoding_stats`, whatever `encodings` says.
+    var dict = _page_stats(PageType.DICTIONARY_PAGE, Encoding.PLAIN, 1)
+    var coded = _page_stats(PageType.DATA_PAGE, Encoding.RLE_DICTIONARY, 3)
+    var coded2 = _page_stats(PageType.DATA_PAGE_V2, Encoding.RLE_DICTIONARY, 1)
+    var fell = _page_stats(PageType.DATA_PAGE, Encoding.PLAIN, 1)
+    var fell2 = _page_stats(PageType.DATA_PAGE_V2, Encoding.DELTA_BYTE_ARRAY, 1)
+    cm.encoding_stats = List[PageEncodingStats](
+        [dict.copy(), coded.copy(), coded2.copy()]
+    )
+    assert_true(all_pages_dictionary_encoded(cm, ""))
+    cm.encoding_stats = List[PageEncodingStats](
+        [dict.copy(), coded.copy(), fell.copy()]
+    )
+    assert_false(all_pages_dictionary_encoded(cm, ""))
+    assert_false(all_pages_dictionary_encoded(cm, CREATED_BY))
+    cm.encoding_stats = List[PageEncodingStats](
+        [dict.copy(), coded.copy(), fell2.copy()]
+    )
+    assert_false(all_pages_dictionary_encoded(cm, ""))
+    # Statistics that count no data page say nothing.
+    cm.encoding_stats = List[PageEncodingStats]([dict.copy()])
+    assert_false(all_pages_dictionary_encoded(cm, ""))
+
+    # Without them: format 1.0's names are enough, 2.0's are not…
+    cm.encoding_stats = None
+    cm.encodings = [Encoding.PLAIN_DICTIONARY, Encoding.RLE]
+    assert_true(all_pages_dictionary_encoded(cm, "parquet-mr version 1.8.0"))
+    cm.encodings = [Encoding.PLAIN_DICTIONARY, Encoding.RLE, Encoding.PLAIN]
+    assert_false(all_pages_dictionary_encoded(cm, "parquet-mr version 1.8.0"))
+    cm.encodings = [Encoding.RLE, Encoding.RLE_DICTIONARY, Encoding.PLAIN]
+    assert_false(all_pages_dictionary_encoded(cm, "other"))
+    # …except from our own writer, which never falls back inside a chunk.
+    assert_true(all_pages_dictionary_encoded(cm, CREATED_BY))
+    cm.encodings = [Encoding.RLE, Encoding.PLAIN]
+    assert_false(all_pages_dictionary_encoded(cm, CREATED_BY))
 
 
 # ── Arrow C Data Interface ─────────────────────────────────────────────────

@@ -30,6 +30,7 @@ from parquet import (
     ArrayArena,
     ArrayData,
     ArrowType,
+    BloomFilterOptions,
     ParquetReader,
     ParquetWriter,
     WriterOptions,
@@ -50,7 +51,7 @@ from parquet.variant import (
 )
 from parquet.variant_arrow import VariantColumnBuilder
 from parquet.variant_shred import VariantShredding, shred_variant
-from thrift import CompressionCodec
+from thrift import CompressionCodec, Type
 
 
 def write_bytes(path: StringSpan, data: Span[UInt8, _]) raises:
@@ -72,6 +73,19 @@ def round_trip(
     var out = String("build/written/", name, suffix, ".parquet")
     write_bytes(out, Span(bytes))
     print(out, len(bytes), "bytes")
+
+
+def bloom_round_trip(name: StringSpan, dictionary: Bool) raises:
+    """A fixture in one row group with a bloom filter on every column that can
+    have one, for `tools/verify_bloom.py` to probe with DuckDB and to compare
+    with pyarrow's own filters."""
+    var r = ParquetReader.open(String("tests/fixtures/", name, ".parquet"))
+    var opts = WriterOptions()
+    opts.use_dictionary = dictionary
+    for leaf in r.schema.leaves:
+        if leaf.physical != Type.BOOLEAN.value:
+            opts.bloom_filters.append(BloomFilterOptions(leaf.dotted()))
+    round_trip(name, opts^, "-bloom" if dictionary else "-bloomplain")
 
 
 def variant_round_trip(name: StringSpan) raises:
@@ -396,3 +410,15 @@ def main() raises:
         var as_int = WriterOptions()
         as_int.store_decimal_as_integer = True
         round_trip(name, as_int^, "-decint")
+    # Bloom filters, over dictionary and PLAIN chunks.
+    var bloom_fixtures: List[String] = [
+        String("primitives"),
+        String("logical"),
+        String("extension"),
+        String("nested"),
+        String("bloom"),
+        String("big"),
+    ]
+    for name in bloom_fixtures:
+        bloom_round_trip(name, True)
+        bloom_round_trip(name, False)
