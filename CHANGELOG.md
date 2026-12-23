@@ -10,6 +10,8 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-23
+
 ### Added
 
 - Writes bloom filters for the columns in `WriterOptions.bloom_filters` (`BloomFilterOptions`: `fpp`, `ndv`, `max_bytes`). None by default, and then the output is unchanged.
