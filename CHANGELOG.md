@@ -10,6 +10,12 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+### Added
+
+- Writes bloom filters for the columns in `WriterOptions.bloom_filters` (`BloomFilterOptions`: `fpp`, `ndv`, `max_bytes`). None by default, and then the output is unchanged.
+- `ParquetReader.bloom_filter`, and `dictionary_values` for chunks whose data pages are certainly all dictionary-encoded, with `bloom_filter_range` and `dictionary_range` for callers that fetch byte ranges.
+- `ParquetReader.fetch_bloom_filters`: off, `needed_byte_ranges` leaves the projected columns' bloom filters out.
+
 ## [0.16.2] - 2026-12-21
 
 ### Changed

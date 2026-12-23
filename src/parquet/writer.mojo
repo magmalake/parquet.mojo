@@ -38,8 +38,8 @@ threads; the bytes are the same at any setting.
 What it writes: Parquet 2.6 metadata with v1 data pages, `PLAIN` and
 `RLE_DICTIONARY` values, `RLE` levels, three-level lists, `key_value` maps,
 structs, field ids, per-chunk statistics with the sort order each logical type
-requires, an `OffsetIndex` and a `ColumnIndex` per chunk, and key/value
-metadata. Decimals go out as `FIXED_LEN_BYTE_ARRAY(16)`, which is legal for
+requires, an `OffsetIndex` and a `ColumnIndex` per chunk, a bloom filter for
+each column in `WriterOptions.bloom_filters`, and key/value metadata. Decimals go out as `FIXED_LEN_BYTE_ARRAY(16)`, which is legal for
 every precision Arrow can hold; with `WriterOptions.store_decimal_as_integer`
 those of precision 1 to 9 go out as `INT32` and 10 to 18 as `INT64`. A
 shredded Variant's `typed_value` decimals always do, as the shredding spec
@@ -81,6 +81,7 @@ from arrow_mlake.arrow import (
     ArrowType,
     bit_get,
 )
+from parquet.bloom import BloomFilter, BloomFilterOptions, bloom_filter_bytes
 from parquet.codec import CodecSet, DefaultCodecs
 from parquet.encoding import (
     PK_BOOL,
@@ -145,6 +146,11 @@ comptime WN_LIST = 1
 comptime WN_MAP = 2
 comptime WN_STRUCT = 3
 
+comptime CREATED_BY_PREFIX = "parquet.mojo version "
+"""What `ParquetReader.dictionary_range` recognises this writer by: a chunk it
+gave a dictionary has only dictionary-encoded data pages (`_ChunkPlan.use_dict`
+is per chunk), which its footer does not say. A writer that falls back to
+`PLAIN` part way through a chunk needs `encoding_stats` and another prefix."""
 comptime CREATED_BY = "parquet.mojo version 0.3.1"
 
 
@@ -179,6 +185,12 @@ struct WriterOptions(Copyable, Defaultable, Movable):
     each a single `parallel_for` of at most this many threads, never one
     nested in another. The output is byte-identical at every setting.
     """
+    var bloom_filters: List[BloomFilterOptions]
+    """The columns to write a bloom filter for, in every row group. None by
+    default. A name that is not a leaf column, or is a `BOOLEAN` one, is an
+    error. The filters are written together after the last row group, so the
+    writer holds them until then. A chunk with no non-null value gets none.
+    """
 
     def __init__(out self):
         self.codec = CompressionCodec.SNAPPY.value
@@ -191,6 +203,7 @@ struct WriterOptions(Copyable, Defaultable, Movable):
         self.created_by = String(CREATED_BY)
         self.store_decimal_as_integer = False
         self.num_workers = 1
+        self.bloom_filters = List[BloomFilterOptions]()
 
     def __init__(out self, *, copy: Self):
         self.codec = copy.codec
@@ -203,6 +216,7 @@ struct WriterOptions(Copyable, Defaultable, Movable):
         self.created_by = copy.created_by.copy()
         self.store_decimal_as_integer = copy.store_decimal_as_integer
         self.num_workers = copy.num_workers
+        self.bloom_filters = copy.bloom_filters.copy()
 
     def __init__(out self, *, deinit move: Self):
         self.codec = move.codec
@@ -215,6 +229,7 @@ struct WriterOptions(Copyable, Defaultable, Movable):
         self.created_by = move.created_by^
         self.store_decimal_as_integer = move.store_decimal_as_integer
         self.num_workers = move.num_workers
+        self.bloom_filters = move.bloom_filters^
 
 
 struct WNode(Copyable, Defaultable, Movable):
@@ -1637,18 +1652,22 @@ struct _ChunkPlan(Defaultable, Movable):
     var indices: List[UInt16]
     var dict: PhysBuffer
     var pages: List[_PagePlan]
+    var bloom: List[UInt8]
+    """The chunk's serialised bloom filter, or nothing."""
 
     def __init__(out self):
         self.use_dict = False
         self.indices = List[UInt16]()
         self.dict = PhysBuffer()
         self.pages = List[_PagePlan]()
+        self.bloom = List[UInt8]()
 
     def __init__(out self, *, deinit move: Self):
         self.use_dict = move.use_dict
         self.indices = move.indices^
         self.dict = move.dict^
         self.pages = move.pages^
+        self.bloom = move.bloom^
 
 
 struct _EncodedPage(Defaultable, Movable):
@@ -1822,6 +1841,28 @@ def _plan_chunk(
     return plan^
 
 
+def _encode_bloom(
+    buf: LeafBuffer, plan: _ChunkPlan, wanted: BloomFilterOptions
+) raises -> List[UInt8]:
+    """The bloom filter of one chunk, header included; nothing for a chunk
+    with no values."""
+    if buf.values.count == 0:
+        return List[UInt8]()
+    var n = plan.dict.count if plan.use_dict else buf.values.count
+    var filter = BloomFilter.sized(
+        bloom_filter_bytes(
+            wanted.ndv if wanted.ndv > 0 else n, wanted.fpp, wanted.max_bytes
+        )
+    )
+    if plan.use_dict:
+        filter.insert_all(plan.dict)
+    else:
+        filter.insert_all(buf.values)
+    if wanted.ndv == 0:
+        filter.shrink(wanted.fpp)
+    return filter.serialize()
+
+
 def _encode_dict_page[
     Codecs: CodecSet
 ](leaf: WLeaf, plan: _ChunkPlan, options: WriterOptions) raises -> _EncodedPage:
@@ -1921,6 +1962,8 @@ struct _EncodeCtx(Movable):
     var leaves: List[WLeaf]
     var bufs: List[LeafBuffer]
     var options: WriterOptions
+    var bloom_of_leaf: List[Int]
+    """Each leaf's index in `options.bloom_filters`, or -1."""
     var plans: List[_ChunkPlan]
     var plan_errors: List[String]
     var task_leaf: List[Int]
@@ -1937,11 +1980,13 @@ struct _EncodeCtx(Movable):
         var leaves: List[WLeaf],
         var bufs: List[LeafBuffer],
         var options: WriterOptions,
+        var bloom_of_leaf: List[Int],
     ):
         var n = len(leaves)
         self.leaves = leaves^
         self.bufs = bufs^
         self.options = options^
+        self.bloom_of_leaf = bloom_of_leaf^
         self.plans = List[_ChunkPlan]()
         for _ in range(n):
             self.plans.append(_ChunkPlan())
@@ -1956,6 +2001,7 @@ struct _EncodeCtx(Movable):
         self.leaves = move.leaves^
         self.bufs = move.bufs^
         self.options = move.options^
+        self.bloom_of_leaf = move.bloom_of_leaf^
         self.plans = move.plans^
         self.plan_errors = move.plan_errors^
         self.task_leaf = move.task_leaf^
@@ -1985,6 +2031,11 @@ struct _EncodeCtx(Movable):
 def _plan_task(k: Int, mut ctx: _EncodeCtx) -> None:
     try:
         ctx.plans[k] = _plan_chunk(ctx.leaves[k], ctx.bufs[k], ctx.options)
+        var b = ctx.bloom_of_leaf[k]
+        if b >= 0:
+            ctx.plans[k].bloom = _encode_bloom(
+                ctx.bufs[k], ctx.plans[k], ctx.options.bloom_filters[b]
+            )
     except e:
         ctx.plan_errors[k] = String(e)
 
@@ -2015,6 +2066,38 @@ def _first_error(errors: List[String]) raises:
             raise Error(errors[k])
 
 
+def _bloom_leaves(
+    leaves: List[WLeaf], wanted: List[BloomFilterOptions]
+) raises -> List[Int]:
+    """For each leaf, which of `wanted` names it, or -1."""
+    var out = List[Int](length=len(leaves), fill=-1)
+    for w in range(len(wanted)):
+        wanted[w].check()
+        var found = False
+        for k in range(len(leaves)):
+            if String(".").join(leaves[k].path) != wanted[w].column:
+                continue
+            if leaves[k].physical == Type.BOOLEAN.value:
+                raise Error(
+                    String(
+                        "parquet.writer: '",
+                        wanted[w].column,
+                        "' is BOOLEAN, which has no bloom filters",
+                    )
+                )
+            out[k] = w
+            found = True
+        if not found:
+            raise Error(
+                String(
+                    "parquet.writer: no leaf column '",
+                    wanted[w].column,
+                    "' to write a bloom filter for",
+                )
+            )
+    return out^
+
+
 # ── the writer ─────────────────────────────────────────────────────────────
 
 
@@ -2039,6 +2122,11 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
     var row_groups: List[RowGroup]
     var offset_indexes: List[List[OffsetIndex]]
     var column_indexes: List[List[ColumnIndex]]
+    var bloom_filters: List[List[List[UInt8]]]
+    """Per row group and leaf, the serialised filter `finish_to` will write;
+    empty where there is none."""
+    var bloom_of_leaf: List[Int]
+    """Each leaf's index in `options.bloom_filters`, or -1."""
     var num_rows: Int64
     var kv: List[KeyValue]
     var _started: Bool
@@ -2052,6 +2140,8 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
         self.row_groups = List[RowGroup]()
         self.offset_indexes = List[List[OffsetIndex]]()
         self.column_indexes = List[List[ColumnIndex]]()
+        self.bloom_filters = List[List[List[UInt8]]]()
+        self.bloom_of_leaf = List[Int]()
         self.num_rows = 0
         self.kv = List[KeyValue]()
         self._started = False
@@ -2065,6 +2155,8 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
         self.row_groups = move.row_groups^
         self.offset_indexes = move.offset_indexes^
         self.column_indexes = move.column_indexes^
+        self.bloom_filters = move.bloom_filters^
+        self.bloom_of_leaf = move.bloom_of_leaf^
         self.num_rows = move.num_rows
         self.kv = move.kv^
         self._started = move._started
@@ -2117,6 +2209,9 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
         if not self._started:
             self.schema = build_write_schema(
                 arena, roots, self.options.store_decimal_as_integer
+            )
+            self.bloom_of_leaf = _bloom_leaves(
+                self.schema.leaves, self.options.bloom_filters
             )
             var magic = List[UInt8]()
             magic.extend(StringSpan("PAR1").as_bytes())
@@ -2209,7 +2304,10 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
 
         # Steps 1 and 2, each a loop here or one fan-out across threads.
         var ctx = _EncodeCtx(
-            self.schema.leaves.copy(), cols^, self.options.copy()
+            self.schema.leaves.copy(),
+            cols^,
+            self.options.copy(),
+            self.bloom_of_leaf.copy(),
         )
         var workers = self._resolved_workers()
         if workers == 1:
@@ -2239,17 +2337,22 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
         var total_size: Int64 = 0
         var offs = List[OffsetIndex]()
         var cidx = List[ColumnIndex]()
+        var blooms = List[List[UInt8]]()
         for i in range(n_leaves):
             var got = self._assemble_chunk(i, ctx)
             total_size += got[0].meta_data.value().total_uncompressed_size
             rg.columns.append(got[0].copy())
             offs.append(got[1].copy())
             cidx.append(got[2].copy())
+            var bloom = List[UInt8]()
+            swap(bloom, ctx.plans[i].bloom)
+            blooms.append(bloom^)
         rg.total_byte_size = total_size
         rg.ordinal = Int16(len(self.row_groups))
         self.row_groups.append(rg^)
         self.offset_indexes.append(offs^)
         self.column_indexes.append(cidx^)
+        self.bloom_filters.append(blooms^)
         self.num_rows += Int64(r1 - r0)
 
     def _assemble_chunk(
@@ -2361,14 +2464,28 @@ struct ParquetWriter[Codecs: CodecSet = DefaultCodecs](Movable):
         return (chunk^, oi^, ci^)
 
     def finish_to[S: ByteSink](deinit self, mut sink: S) raises -> WrittenFile:
-        """Write what is left — row groups not yet flushed, the page indexes
-        and the footer — to `sink`, and return the footer that was written.
+        """Write what is left — row groups not yet flushed, the bloom filters,
+        the page indexes and the footer — to `sink`, and return the footer
+        that was written.
         """
         if not self._started:
             raise Error("parquet.writer: nothing was written")
         self.flush_to(sink)
         var pos = self.flushed
         var groups = self.row_groups^
+        # Bloom filters go after the last row group and before the page
+        # indexes, one of the two places the format allows. Near the footer a
+        # reader's speculative read of the file's tail often has them already.
+        for g in range(len(groups)):
+            for c in range(len(groups[g].columns)):
+                ref bloom = self.bloom_filters[g][c]
+                if len(bloom) == 0:
+                    continue
+                ref cm = groups[g].columns[c].meta_data.value()
+                cm.bloom_filter_offset = Int64(pos)
+                cm.bloom_filter_length = Int32(len(bloom))
+                sink.write_bytes(Span(bloom))
+                pos += len(bloom)
         if self.options.write_page_index:
             var tail = List[UInt8]()
             for g in range(len(groups)):

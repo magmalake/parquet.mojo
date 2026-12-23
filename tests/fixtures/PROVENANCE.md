@@ -10,7 +10,11 @@ dumps each column's values. Regenerate both with `pixi run fixtures`
 Apache Iceberg data files taken from the sibling tins' test warehouses,
 most of them written by `parquet-rs` rather than pyarrow.
 
-So are the two Variant directories, since pyarrow 25 cannot write the
+`bloom/` holds one table written with bloom filters by pyarrow and by
+DuckDB, without oracles: `pixi run bloom-fixtures`
+(`tools/gen_bloom_fixtures.py`).
+
+The two Variant directories are different too, since pyarrow 25 cannot write the
 `VARIANT` annotation: `variant/` holds files written by DuckDB (see
 `variant/PROVENANCE.md`), and `parquet-testing/` the Variant test files of
 Apache parquet-testing, copied unmodified (see

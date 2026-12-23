@@ -45,7 +45,8 @@ for i in range(len(ids[0])):
   scan out of DuckDB, an ADBC driver, LanceDB or pyarrow arrives as an
   `ArrayData` or a `RecordBatch`.
 * **Writes Parquet** back out — `PLAIN` and `RLE_DICTIONARY`, all the codecs,
-  statistics, field ids and a page index — and pyarrow reads what it writes.
+  statistics, field ids, a page index and, for the columns you name, bloom
+  filters — and pyarrow reads what it writes.
 * **Reads and writes Variant**, the semi-structured type of Parquet and
   Iceberg v3: shredded columns are reassembled on read, and `parquet.variant`
   decodes, inspects, renders and builds the binary encoding (see
@@ -501,7 +502,18 @@ The four things Iceberg specifically wants:
 * **bloom filters** — `read_bloom_filter(file_bytes, column_metadata)` returns
   a split-block filter with `might_contain_string` / `_i64` / `_f64` /
   `might_contain(ScalarValue)`, hashing exactly as the spec's PLAIN-encoding
-  XXH64 does.
+  XXH64 does. `reader.bloom_filter(rg, leaf)` is the same by row group and
+  leaf;
+* **dictionaries** — `reader.dictionary_values(rg, leaf)` returns every
+  distinct value of a chunk, or `None` unless it is certain that all of the
+  chunk's data pages are dictionary-encoded: by `encoding_stats`, by format
+  1.0's encoding names, or because this library wrote the file.
+
+`bloom_filter_range` and `dictionary_range` say which bytes those two need, for
+a caller that fetches ranges. A filter whose footer entry has no length (it is
+newer than the filters) gets an upper bound from what follows it in the file.
+`reader.fetch_bloom_filters = False` leaves the filters out of
+`needed_byte_ranges`, for a caller that probes them first or not at all.
 
 Row-group pruning is `reader.prune_row_groups([Predicate("k", OP_GE, ...)])`,
 which returns how many row groups survived.
@@ -586,7 +598,12 @@ Beyond value parity the suite covers:
 - the `OffsetIndex` and `ColumnIndex` of every chunk of `pageindex.parquet`,
   and that `nostats.parquet` has neither;
 - bloom filters: all 200 keys of each of three columns must be reported
-  present, and at least 400 of 500 absent keys must be ruled out;
+  present, and at least 400 of 500 absent keys must be ruled out; the same for
+  nine types in files written by pyarrow and by DuckDB; and every fixture
+  written with a filter on every column, where no value of any chunk may be
+  missing from its filter;
+- dictionaries: `dictionary_values` must hold every value of the chunk for each
+  chunk it answers for, in pyarrow's files and in ours;
 - the C Data Interface, outbound: format strings, flags, buffer counts,
   offsets and values for flat, nested and extension columns, and that
   `release` is idempotent;
@@ -935,8 +952,24 @@ var bytes = w^.finish()
 ```
 
 `WriterOptions` carries `codec`, `row_group_size`, `data_page_size`,
-`use_dictionary`, `write_statistics`, `write_page_index`, `created_by` and
-`num_workers`.
+`use_dictionary`, `write_statistics`, `write_page_index`, `created_by`,
+`bloom_filters` and `num_workers`.
+
+**Bloom filters.** Name the leaf columns that get one, by dotted path:
+
+```mojo
+opts.bloom_filters = [
+    BloomFilterOptions("id"),
+    BloomFilterOptions("user.email", fpp=0.001, max_bytes=4 << 20),
+]
+```
+
+Each chunk of the column gets a split-block filter sized for its distinct
+values at `fpp` (default 0.01), or for `ndv` values if you set it, up to
+`max_bytes` (default 1 MiB): about 1.2 bytes a distinct value, rounded up to a
+power of two because parquet-cpp reads no other size. They are written between
+the last row group and the page indexes, so the writer holds them until
+`finish`. `BOOLEAN` columns cannot have one. None are written by default.
 
 **Streaming.** The writer does not have to hold the file. `write_batch_to`
 hands each row group to a `ByteSink` as soon as it is encoded, and
@@ -979,18 +1012,24 @@ What it writes:
 | nesting | three-level lists, `key_value` maps, structs — the compliant layouts |
 | **field ids** | on every schema element that has one, which is what Iceberg needs |
 | statistics | `min_value` / `max_value` / `null_count` per chunk, in the sort order each logical type requires (unsigned integers unsigned, decimals by sign then magnitude, NaNs excluded) |
+| bloom filters | split-block, XXH64, uncompressed, with offset and length in the footer, for the columns in `WriterOptions.bloom_filters` |
 | page index | an `OffsetIndex` and a `ColumnIndex` per chunk, with per-page bounds and null counts |
 
 Not written: v2 data pages, the delta and byte-stream-split encodings, page
-CRC32s, `INT96`, bloom filters, and encryption.
+CRC32s, `INT96`, `encoding_stats`, and encryption.
 
 **pyarrow reads what we write.** `pixi run verify-written` writes all 22
 fixtures back out through our writer — plus three of them again with the
 dictionary off, uncompressed, and with GZIP at a 4-row row group and a 32-byte
-page — then has pyarrow read every one and compare it with the original.
-**29 files, 175 columns, all equal.** In the Mojo suite,
-`test_write_round_trip` sends every fixture through write → read and checks the
+page, and six with bloom filters, with the dictionary and without — then has
+pyarrow read every one and compare it with the original.
+**43 files, 291 columns, all equal.** In the Mojo suite, `test_write_round_trip` sends every fixture through write → read and checks the
 result against the *original* pyarrow oracle, value by value.
+
+It also checks the bloom filters (`tools/verify_bloom.py`): DuckDB probes ours
+for 2,798 values they hold and 2,400 they do not, and for 88 columns our bit
+set must equal the one pyarrow writes for the same values. pyarrow cannot read
+a filter from Python, so that is a comparison of two writers.
 
 ## Tasks
 
@@ -1011,6 +1050,7 @@ result against the *original* pyarrow oracle, value by value.
 | `pixi run verify-written` | write every fixture back out and have pyarrow read it, and DuckDB the Variant ones |
 | `pixi run fixtures` | regenerate the fixtures and their oracles |
 | `pixi run variant-fixtures` | regenerate the DuckDB Variant fixtures |
+| `pixi run bloom-fixtures` | regenerate the pyarrow and DuckDB bloom filter fixtures |
 
 ## License
 
