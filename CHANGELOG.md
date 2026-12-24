@@ -10,6 +10,12 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-24
+
+### Changed
+
+- Pins threads-mojo 0.7.6.
+
 ## [0.17.0] - 2026-12-23
 
 ### Added
