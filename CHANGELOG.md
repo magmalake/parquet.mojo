@@ -10,6 +10,12 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-24
+
+### Changed
+
+- Pins zstd-mojo 0.4.5, deflate-mojo 0.3.6.
+
 ## [0.17.1] - 2026-12-24
 
 ### Changed

@@ -15,7 +15,7 @@
 # the repo's workspace, the same shape zstd.mojo/shim uses.
 [package]
 name = "parquet-full-mojo"
-version = "0.4.1"
+version = "0.4.2"
 
 [package.build]
 backend = { name = "pixi-build-mojo", version = "0.3.*" }
@@ -43,7 +43,7 @@ parquet-mojo = { path = ".." }
 snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "861a8ae0a136eb8300fc35eab671826b65bb22a4" }
 thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "17d54dd01546e0cfd0f2e60ee163decfdaa3b5a4" }
 # The reason this tin exists: three dlopen'd C libraries.
-zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "704a0f866e2adba20c981bfd419b4fbf9d1b4c68" }
+zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "09214588c2df12562cef99ee1a93c01bbf92ed12" }
 lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "4941b29ef43a54e0fb71556761a815a83e1248eb" }
 brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "92c35906846b3a6be2efb9aef64f3c56c025f8bf" }
 
@@ -55,6 +55,6 @@ mojo-compiler = "==1.3.0"
 parquet-mojo = { path = ".." }
 snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "861a8ae0a136eb8300fc35eab671826b65bb22a4" }
 thrift-mojo = { git = "https://github.com/magmalake/thrift.mojo", rev = "17d54dd01546e0cfd0f2e60ee163decfdaa3b5a4" }
-zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "704a0f866e2adba20c981bfd419b4fbf9d1b4c68" }
+zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "09214588c2df12562cef99ee1a93c01bbf92ed12" }
 lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "4941b29ef43a54e0fb71556761a815a83e1248eb" }
 brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "92c35906846b3a6be2efb9aef64f3c56c025f8bf" }
