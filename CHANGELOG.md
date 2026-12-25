@@ -10,6 +10,12 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-25
+
+### Changed
+
+- Pins arrow-mlake-mojo 0.5.3, brotli-mojo 0.2.6, lz4-mojo 0.2.6.
+
 ## [0.17.2] - 2026-12-24
 
 ### Changed
