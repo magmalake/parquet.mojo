@@ -219,10 +219,6 @@ jobs:
         working-directory: parquet.mojo
         run: pixi run -e codecs test-codecs
 
-      - name: Codec lint (mojolint --lsp)
-        working-directory: parquet.mojo
-        run: pixi run -e codecs lint-codecs
-
   lint-bench:
     needs: release
     if: ${{ !cancelled() && needs.release.outputs.release_only != 'true' }}

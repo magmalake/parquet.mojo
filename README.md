@@ -58,9 +58,9 @@ for i in range(len(ids[0])):
 pixi shelf add parquet-mojo
 ```
 
-This reads and writes every codec in the Parquet spec. `parquet-full-mojo`,
-which used to add ZSTD, BROTLI and LZ4, is deprecated: it only re-exports
-`AllCodecs`, which is now the default here.
+This reads and writes every codec in the Parquet spec. If you used
+`parquet-full-mojo`, switch to this package and write
+`from parquet import AllCodecs`, or drop the parameter: it is the default.
 
 Working with a coding agent? `npx skills add mojoshelf/mojoshelf --skill mojoshelf-consume --yes` teaches it to find and install tins itself — it installs the `shelf` CLI too.
 
