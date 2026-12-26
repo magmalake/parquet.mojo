@@ -15,9 +15,9 @@ The Arrow side — `ArrayData`, `ArrayArena`, `RecordBatch` and the C Data
 Interface — is `arrow-mlake.mojo`, and is re-exported here so that
 `from parquet.arrow import ArrayData` and `from parquet import RecordBatch`
 keep resolving. Metadata comes from `thrift.mojo`, page CRC32s from
-`hashes.mojo`, Snappy from `snappy.mojo` and the DEFLATE half of GZIP from
-`deflate.mojo` — all pure Mojo and all consumed by source path. `ZSTD` and
-`LZ4` need `parquet_full`, which pulls in the two FFI tins.
+`hashes.mojo`, and page codecs from `snappy.mojo`, `deflate.mojo`, `zstd.mojo`,
+`lz4.mojo` and `brotli.mojo`. The last two dlopen a C library on first use;
+`PureCodecs` is the set without them.
 """
 
 from arrow_mlake.arrow import (
@@ -90,7 +90,7 @@ from arrow_mlake.carrow_import import (
     import_c,
     parse_format,
 )
-from parquet.codec import CodecSet, DefaultCodecs
+from parquet.codec import AllCodecs, CodecSet, DefaultCodecs, PureCodecs
 from parquet.encoding import PhysBuffer
 from parquet.page import ColumnData, PageWindow, read_column_chunk
 from parquet.reader import (

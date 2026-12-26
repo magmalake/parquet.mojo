@@ -1,4 +1,4 @@
-"""The optional codec set: ZSTD, BROTLI, LZ4_RAW and Hadoop-framed LZ4.
+"""Every codec, `AllCodecs`: ZSTD, BROTLI, LZ4_RAW and Hadoop-framed LZ4 too.
 
 `pixi run -e codecs test-codecs` (nightly) or `-e codecs-stable` (Mojo 1.1.0).
 These need `zstd.mojo`, `brotli.mojo` and `lz4.mojo` checked out next door and
@@ -16,7 +16,7 @@ from oracle import load_oracle
 from parity import check_fixture, check_path, check_table
 from parquet import ParquetReader, ParquetWriter, WriterOptions
 from thrift import CompressionCodec
-from parquet_full import AllCodecs
+from parquet.codec import AllCodecs
 import zstd
 from std.testing import TestSuite, assert_equal, assert_true
 
