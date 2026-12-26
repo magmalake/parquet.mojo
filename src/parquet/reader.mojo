@@ -9,9 +9,9 @@ var t = r.read_table()
 print(t.num_rows, "rows")
 ```
 
-The reader is parametrised on a `CodecSet` (see `parquet.codec`); the default
-covers `UNCOMPRESSED`, `SNAPPY` and `GZIP` with no FFI, and
-`parquet_full.AllCodecs` adds `ZSTD` and `LZ4`.
+The reader is parametrised on a `CodecSet` (see `parquet.codec`); the default,
+`AllCodecs`, covers every codec in the spec, and `PureCodecs` leaves out the
+two that load a C library, `BROTLI` and `LZ4`.
 
 Projection is by name, by dotted leaf path, or — for Iceberg — by Parquet
 **field id**. Row groups can be chosen explicitly, or pruned automatically

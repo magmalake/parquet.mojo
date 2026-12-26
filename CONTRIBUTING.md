@@ -10,7 +10,7 @@
 
 The profilers need the sibling repositories checked out next to this one:
 `arrow-mlake.mojo`, `threads.mojo`, `thrift.mojo`, `hashes.mojo`,
-`snappy.mojo`, `deflate.mojo`, and for `profile-scan` also `zstd.mojo`,
+`snappy.mojo`, `deflate.mojo`, `zstd.mojo`,
 `lz4.mojo`, `brotli.mojo`. The benchmark does not.
 
 ### Setup, once

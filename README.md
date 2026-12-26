@@ -55,16 +55,12 @@ for i in range(len(ids[0])):
 ## Install
 
 ```sh
-pixi shelf add parquet-mojo        # UNCOMPRESSED, SNAPPY, GZIP — no FFI
-pixi shelf add parquet-full-mojo   # …plus ZSTD, BROTLI, LZ4
+pixi shelf add parquet-mojo
 ```
 
-**Two tins, one repository.** `parquet-mojo` is the reader and writer, and
-links no third-party C at all. `parquet-full-mojo` adds the four codecs that
-need one — it lives in [`full/`](full) and depends on `parquet-mojo`, so
-adding it gives you both and `from parquet import ParquetReader` is unchanged.
-Take the full tin unless you control the files you read: **ZSTD is what most
-Parquet in the wild uses**, Iceberg included.
+This reads and writes every codec in the Parquet spec. `parquet-full-mojo`,
+which used to add ZSTD, BROTLI and LZ4, is deprecated: it only re-exports
+`AllCodecs`, which is now the default here.
 
 Working with a coding agent? `npx skills add mojoshelf/mojoshelf --skill mojoshelf-consume --yes` teaches it to find and install tins itself — it installs the `shelf` CLI too.
 
@@ -87,16 +83,18 @@ mojo build app.mojo \
     -I ../hashes.mojo/src -I ../snappy.mojo/src -I ../avro.mojo/src
 ```
 
-The five core dependencies are all pure Mojo:
+The dependencies are pure Mojo, apart from the two noted at the end:
 [arrow-mlake.mojo](https://github.com/magmalake/arrow-mlake.mojo) for the Arrow
 memory layout and the C Data Interface,
 [thrift.mojo](https://github.com/magmalake/thrift.mojo) for the metadata,
 [hashes.mojo](https://github.com/magmalake/hashes.mojo) for page CRC32 and the
 bloom filters' XXH64, [snappy.mojo](https://github.com/magmalake/snappy.mojo)
-for the SNAPPY codec, and
-[avro.mojo](https://github.com/magmalake/avro.mojo)'s `deflate.inflate` for the
-DEFLATE half of GZIP. `ZSTD` and `LZ4` are optional and pull in the two FFI
-tins — see [Codecs](#codecs).
+for the SNAPPY codec,
+[deflate.mojo](https://github.com/magmalake/deflate.mojo) for the DEFLATE half
+of GZIP and [zstd.mojo](https://github.com/magmalake/zstd.mojo) for ZSTD.
+[lz4.mojo](https://github.com/magmalake/lz4.mojo) and
+[brotli.mojo](https://github.com/magmalake/brotli.mojo) bind C libraries, which
+are loaded the first time a page needs them — see [Codecs](#codecs).
 
 ### The Arrow layer lives next door
 
@@ -325,36 +323,31 @@ metadata, which this reader does not parse — see [Gaps](#gaps)).
 
 ### Codecs
 
-`ParquetReader` is parametrised on a `CodecSet`:
+`ParquetReader` and `ParquetWriter` are parametrised on a `CodecSet`. The
+default, `AllCodecs`, is every codec the Parquet spec defines:
 
-| codec | `DefaultCodecs` | `parquet_full.AllCodecs` |
+| codec | `AllCodecs` | `PureCodecs` |
 |---|---|---|
 | `UNCOMPRESSED` | ✅ | ✅ |
 | `SNAPPY` | ✅ (snappy.mojo, pure Mojo) | ✅ |
-| `GZIP` | ✅ (deflate.mojo's inflate; gzip, zlib and bare DEFLATE framing) | ✅ |
-| `ZSTD` | ❌ | ✅ (zstd.mojo → libzstd) |
-| `BROTLI` | ❌ | ✅ (brotli.mojo → libbrotli) |
-| `LZ4_RAW` | ❌ | ✅ (lz4.mojo → liblz4) |
-| `LZ4` (Hadoop-framed, deprecated) | ❌ | ✅ |
+| `GZIP` | ✅ (deflate.mojo, pure Mojo; gzip, zlib and bare DEFLATE framing) | ✅ |
+| `ZSTD` | ✅ (zstd.mojo, pure Mojo) | ✅ |
+| `BROTLI` | ✅ (brotli.mojo → libbrotli) | ❌ |
+| `LZ4_RAW` | ✅ (lz4.mojo → liblz4) | ❌ |
+| `LZ4` (Hadoop-framed, deprecated) | ✅ read only (lz4.mojo → liblz4) | ❌ |
 
-Between the two sets, that is every codec the Parquet spec defines. The
-divide is also the packaging divide: `DefaultCodecs` is this tin,
-`AllCodecs` is `parquet-full-mojo`, so a consumer that never needs ZSTD never
-builds libzstd, libbrotli or liblz4 — or the three cmake shims that dlopen
-them.
+libbrotli and liblz4 are loaded the first time a page needs them, so a file
+without those codecs never touches them. `PureCodecs` is for a program that
+must not load a C library at all:
 
 ```mojo
-from parquet import ParquetReader
-# needs parquet-full-mojo; from source paths:
-# -I ../parquet.mojo/full/src -I ../zstd.mojo/src -I ../lz4.mojo/src -I ../brotli.mojo/src
-from parquet_full import AllCodecs
+from parquet import ParquetReader, PureCodecs
 
-var r = ParquetReader[AllCodecs].open("part-0.parquet")
+var r = ParquetReader[PureCodecs].open("part-0.parquet")
 ```
 
-A reader on `DefaultCodecs` that meets one of the four FFI codecs raises a
-message naming it and pointing at `AllCodecs`; every other column of the same
-file still reads.
+A reader on `PureCodecs` that meets one of the others raises a message naming
+the codec; every other column of the same file still reads.
 
 ## Variant
 
@@ -469,7 +462,7 @@ bytes and the physical shredded columns only, never for the values.
 
 ```mojo
 from parquet import (
-    ParquetReader, DefaultCodecs, CodecSet,     # the reader
+    ParquetReader, AllCodecs, CodecSet,         # the reader
     Table, RecordBatch, ArrayData, ArrowType,   # what it returns
     export_c, ExportedArray,                    # Arrow C Data Interface, out
     import_c, import_batch_c, ImportedArray,    # …and in
@@ -479,7 +472,6 @@ from parquet import (
     Predicate, OP_EQ, OP_LT, OP_LE, OP_GT, OP_GE, OP_NE,
 )
 from parquet.bloom import BloomFilter, read_bloom_filter
-from parquet_full import AllCodecs         # optional ZSTD / LZ4
 ```
 
 The four things Iceberg specifically wants:
@@ -942,9 +934,9 @@ var r = ParquetReader.open("in.parquet")
 var t = r.read_table()
 
 var opts = WriterOptions()
-opts.codec = CompressionCodec.ZSTD.value   # with parquet_full.AllCodecs
+opts.codec = CompressionCodec.ZSTD.value
 opts.row_group_size = 100_000
-var w = ParquetWriter[AllCodecs](opts^)
+var w = ParquetWriter(opts^)
 w.add_metadata("iceberg.schema", schema_json)
 for b in t.batches:
     w.write_batch(b.arena, b.roots)

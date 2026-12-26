@@ -8,5 +8,8 @@ tins = [
     "hashes-mojo",
     "snappy-mojo",
     "deflate-mojo",
+    "zstd-mojo",
+    "lz4-mojo",
+    "brotli-mojo",
     "threads-mojo",
 ]

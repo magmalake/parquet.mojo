@@ -1,32 +1,26 @@
 """Page compression codecs.
 
-`ParquetReader` is parametrised on a `CodecSet`, a compile-time table of page
-decompressors, exactly like `avro.mojo`'s block codecs. The default set covers
-everything that needs no FFI:
+`ParquetReader` and `ParquetWriter` are parametrised on a `CodecSet`, a
+compile-time table of page codecs, exactly like `avro.mojo`'s block codecs.
+The default, `AllCodecs`, is every codec the Parquet spec defines:
 
 | codec | where it comes from |
 |---|---|
 | `UNCOMPRESSED` | — |
 | `SNAPPY` | `snappy.mojo`, pure Mojo |
 | `GZIP` | `deflate.mojo`, pure Mojo, with the gzip wrapper parsed here |
+| `ZSTD` | `zstd.mojo`, pure Mojo |
+| `BROTLI` | `brotli.mojo`, which dlopens libbrotli on first use |
+| `LZ4_RAW`, legacy `LZ4` | `lz4.mojo`, which dlopens liblz4 on first use |
 
-`ZSTD`, `BROTLI`, `LZ4_RAW` and the legacy Hadoop-framed `LZ4` need `zstd.mojo`,
-`brotli.mojo` and `lz4.mojo`, which dlopen libzstd, libbrotli and liblz4, so
-they live in `parquet_full` and its `AllCodecs`:
-
-```mojo
-from parquet import ParquetReader
-# -I ../zstd.mojo/src -I ../lz4.mojo/src -I ../brotli.mojo/src
-from parquet_full import AllCodecs
-
-var r = ParquetReader[AllCodecs].open("part-0.parquet")
-```
-
-Between the two sets that is every codec the Parquet spec defines. A reader on
-`DefaultCodecs` that meets one of the four FFI codecs raises a message naming
-it and pointing at `AllCodecs`; every other column of that file still reads.
+`PureCodecs` is the first four rows, for a program that must never load a C
+library. A reader on it that meets one of the others raises a message naming
+the codec; every other column of that file still reads.
 """
 
+import brotli
+import lz4
+import zstd
 from deflate import deflate, inflate, inflate_at
 from hashes import crc32
 from snappy import (
@@ -156,11 +150,7 @@ def unsupported_codec(codec: Int32) -> Error:
         String(
             "parquet: page codec ",
             codec_name(codec),
-            (
-                " is not available — use parquet_full.AllCodecs for"
-                " ZSTD/BROTLI/LZ4 (needs -I ../zstd.mojo/src"
-                " -I ../brotli.mojo/src -I ../lz4.mojo/src)"
-            ),
+            " is not supported by this CodecSet; see parquet.AllCodecs",
         )
     )
 
@@ -283,8 +273,9 @@ def gzip_wrap(data: Span[UInt8, _]) raises -> List[UInt8]:
     return out^
 
 
-struct DefaultCodecs(CodecSet):
-    """`UNCOMPRESSED`, `SNAPPY` and `GZIP` — no FFI, no shared libraries."""
+struct PureCodecs(CodecSet):
+    """`UNCOMPRESSED`, `SNAPPY`, `GZIP` and `ZSTD` — pure Mojo, no shared
+    libraries."""
 
     @staticmethod
     def supports(codec: Int32) -> Bool:
@@ -292,6 +283,7 @@ struct DefaultCodecs(CodecSet):
             codec == CompressionCodec.UNCOMPRESSED.value
             or codec == CompressionCodec.SNAPPY.value
             or codec == CompressionCodec.GZIP.value
+            or codec == CompressionCodec.ZSTD.value
         )
 
     @staticmethod
@@ -318,11 +310,28 @@ struct DefaultCodecs(CodecSet):
             case == CompressionCodec.GZIP.value:
                 gunzip_into(data, scratch)
                 return page_span[O](Span(scratch))
+            case == CompressionCodec.ZSTD.value:
+                var size = zstd.frame_content_size(data)
+                if size:
+                    var wrote = zstd.decompress_into(
+                        data, sized_scratch(scratch, size.value())
+                    )
+                    return page_span[O](Span(scratch)[:wrote])
+                # A frame streamed with no pledged size carries nothing to size the
+                # buffer from, so this one grows its own.
+                scratch = zstd.decompress(data)
+                return page_span[O](Span(scratch))
             case _:
                 raise unsupported_codec(codec)
 
     @staticmethod
     def compress(codec: Int32, data: Span[UInt8, _]) raises -> List[UInt8]:
+        return Self.compress_level(codec, data, 0)
+
+    @staticmethod
+    def compress_level(
+        codec: Int32, data: Span[UInt8, _], level: Int
+    ) raises -> List[UInt8]:
         match codec:
             case == CompressionCodec.UNCOMPRESSED.value:
                 return copy_of(data)
@@ -330,5 +339,95 @@ struct DefaultCodecs(CodecSet):
                 return snappy_compress(data)
             case == CompressionCodec.GZIP.value:
                 return gzip_wrap(data)
+            case == CompressionCodec.ZSTD.value:
+                if level > 0:
+                    return zstd.compress(data, level=level)
+                return zstd.compress(data)
             case _:
                 raise unsupported_codec(codec)
+
+
+struct AllCodecs(CodecSet):
+    """`UNCOMPRESSED`, `SNAPPY`, `GZIP`, `ZSTD`, `BROTLI`, `LZ4_RAW` and legacy
+    `LZ4` — every codec the Parquet spec defines."""
+
+    @staticmethod
+    def supports(codec: Int32) -> Bool:
+        return (
+            PureCodecs.supports(codec)
+            or codec == CompressionCodec.BROTLI.value
+            or codec == CompressionCodec.LZ4_RAW.value
+            or codec == CompressionCodec.LZ4.value
+        )
+
+    @staticmethod
+    def decompress[
+        page_origin: ImmOrigin, scratch_origin: MutOrigin
+    ](
+        codec: Int32,
+        data: Span[UInt8, page_origin],
+        uncompressed_size: Int,
+        ref[scratch_origin] scratch: List[UInt8],
+    ) raises -> Span[UInt8, origin_of(page_origin, scratch_origin)].Immutable:
+        comptime O = origin_of(origin_of(page_origin, scratch_origin))
+        match codec:
+            case == CompressionCodec.BROTLI.value:
+                # Brotli records no uncompressed size anywhere in the stream, so
+                # the page header's is the only one there is.
+                var wrote = brotli.decompress_into(
+                    data, sized_scratch(scratch, uncompressed_size)
+                )
+                return page_span[O](Span(scratch)[:wrote])
+            case == CompressionCodec.LZ4_RAW.value:
+                # A raw LZ4 block: the uncompressed size comes from the page header.
+                var wrote = lz4.decompress_block_into(
+                    data, sized_scratch(scratch, uncompressed_size)
+                )
+                return page_span[O](Span(scratch)[:wrote])
+            case == CompressionCodec.LZ4.value:
+                # The deprecated `LZ4` codec never pinned its framing down, so
+                # files in the wild carry either the Hadoop wrapper — repeated
+                # <big-endian uncompressed size><big-endian block size><block> —
+                # or a bare LZ4 block with no wrapper at all. Nothing in the file
+                # says which, so the only way to tell is to try the wrapper and
+                # fall back. parquet-testing ships one of each.
+                #
+                # `lz4.mojo` has no `decompress_hadoop_into`, so the wrapped shape
+                # allocates. It is the deprecated codec on the fallback path of a
+                # codec no current writer emits; adding an entry point to the tin
+                # for it would cost more than it saves.
+                try:
+                    scratch = lz4.decompress_hadoop(data, uncompressed_size)
+                    return page_span[O](Span(scratch))
+                except:
+                    var wrote = lz4.decompress_block_into(
+                        data, sized_scratch(scratch, uncompressed_size)
+                    )
+                    return page_span[O](Span(scratch)[:wrote])
+            case _:
+                return PureCodecs.decompress(
+                    codec, data, uncompressed_size, scratch
+                )
+
+    @staticmethod
+    def compress(codec: Int32, data: Span[UInt8, _]) raises -> List[UInt8]:
+        return Self.compress_level(codec, data, 0)
+
+    @staticmethod
+    def compress_level(
+        codec: Int32, data: Span[UInt8, _], level: Int
+    ) raises -> List[UInt8]:
+        match codec:
+            case == CompressionCodec.BROTLI.value:
+                # Quality 5, not libbrotli's default of 11: at 11 the encoder runs
+                # at single-digit MB/s, which would make a Brotli write two orders
+                # of magnitude slower than a ZSTD one for a few percent of size.
+                return brotli.compress(data, quality=5)
+            case == CompressionCodec.LZ4_RAW.value:
+                return lz4.compress_block(data)
+            case _:
+                return PureCodecs.compress_level(codec, data, level)
+
+
+comptime DefaultCodecs = AllCodecs
+"""What `ParquetReader` and `ParquetWriter` use when no set is named."""

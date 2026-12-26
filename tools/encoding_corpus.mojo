@@ -13,13 +13,13 @@ pixi run -e codecs encodings                 # -> build/encodings/
 pixi run -e codecs encodings /some/other/dir
 ```
 
-`AllCodecs` rather than `DefaultCodecs` so `codecs.parquet`, whose columns are
+`AllCodecs`, the default, so `codecs.parquet`, whose columns are
 one per codec, is in the corpus too.
 """
 
 from fixtures_list import core_fixtures
 from parquet import ParquetReader, ParquetWriter, WriterOptions
-from parquet_full import AllCodecs
+from parquet.codec import AllCodecs
 from std.os.path import exists
 from std.sys import argv
 
