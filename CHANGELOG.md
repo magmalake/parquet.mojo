@@ -10,6 +10,8 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-26
+
 ### Added
 
 - `PureCodecs`: every codec that needs no C library, ZSTD included (#99).

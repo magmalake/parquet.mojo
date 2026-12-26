@@ -2,7 +2,7 @@
 authors = ["Marius S <39998+winding-lines@users.noreply.github.com>"]
 channels = ["https://conda.modular.com/max", "conda-forge"]
 name = "parquet.mojo"
-version = "0.17.3"
+version = "0.18.0"
 description = "Native pure-Mojo Apache Parquet — footer, pages, every encoding, and Arrow output over the C Data Interface."
 preview = ["pixi-build"]
 platforms = ["osx-arm64", "linux-64"]
@@ -110,7 +110,7 @@ profile-scan = { cmd = "mkdir -p build && mojo build bench/profile_scan.mojo -I 
 # Conda package name is parquet-mojo; the Mojo import stays `from parquet import …`.
 [package]
 name = "parquet-mojo"
-version = "0.17.3"
+version = "0.18.0"
 
 [package.build]
 backend = { name = "pixi-build-mojo", version = "0.3.*" }
