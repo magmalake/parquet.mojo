@@ -10,6 +10,12 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-26
+
+### Changed
+
+- Pins lz4-mojo 0.3.0 and brotli-mojo 0.3.0. Every codec now decompresses in pure Mojo, and only writing BROTLI loads a C library, libbrotlienc.
+
 ## [0.18.0] - 2026-12-26
 
 ### Added

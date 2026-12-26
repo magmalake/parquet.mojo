@@ -16,8 +16,8 @@ Interface — is `arrow-mlake.mojo`, and is re-exported here so that
 `from parquet.arrow import ArrayData` and `from parquet import RecordBatch`
 keep resolving. Metadata comes from `thrift.mojo`, page CRC32s from
 `hashes.mojo`, and page codecs from `snappy.mojo`, `deflate.mojo`, `zstd.mojo`,
-`lz4.mojo` and `brotli.mojo`. The last two dlopen a C library on first use;
-`PureCodecs` is the set without them.
+`lz4.mojo` and `brotli.mojo`. Only writing BROTLI loads a C library;
+`PureCodecs` is the set without the last two.
 """
 
 from arrow_mlake.arrow import (

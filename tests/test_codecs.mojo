@@ -2,7 +2,7 @@
 
 `pixi run -e codecs test-codecs` (nightly) or `-e codecs-stable` (Mojo 1.1.0).
 These need `zstd.mojo`, `brotli.mojo` and `lz4.mojo` checked out next door and
-their shims installed, which the `codecs` environment does.
+libbrotlienc installed, which the `codecs` environment does.
 """
 
 from fingerprint import read_fingerprint
@@ -131,13 +131,11 @@ def test_iceberg_zstd_data_files() raises:
     assert_true(total > 80, String("only ", total, " Iceberg values checked"))
 
 
-def test_num_workers_is_bit_identical_with_ffi_codecs() raises:
-    """The threaded read, on the codecs that go through FFI.
+def test_num_workers_is_bit_identical_with_every_codec() raises:
+    """The threaded read, on every codec.
 
     `codecs.parquet` has one column per codec, so a threaded read of it has
-    ZSTD, BROTLI, LZ4 and the pure-Mojo codecs all decompressing at the same
-    time on different threads — including the first call of the process, which
-    is where each of those tins lazily `dlopen`s its shared library.
+    them all decompressing at the same time on different threads.
     """
     var paths: List[String] = [
         String("tests/fixtures/codecs.parquet"),

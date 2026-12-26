@@ -10,8 +10,8 @@ print(t.num_rows, "rows")
 ```
 
 The reader is parametrised on a `CodecSet` (see `parquet.codec`); the default,
-`AllCodecs`, covers every codec in the spec, and `PureCodecs` leaves out the
-two that load a C library, `BROTLI` and `LZ4`.
+`AllCodecs`, covers every codec in the spec, and `PureCodecs` leaves out
+`BROTLI`, whose encoder loads a C library, and `LZ4`.
 
 Projection is by name, by dotted leaf path, or — for Iceberg — by Parquet
 **field id**. Row groups can be chosen explicitly, or pruned automatically

@@ -10,8 +10,8 @@ The default, `AllCodecs`, is every codec the Parquet spec defines:
 | `SNAPPY` | `snappy.mojo`, pure Mojo |
 | `GZIP` | `deflate.mojo`, pure Mojo, with the gzip wrapper parsed here |
 | `ZSTD` | `zstd.mojo`, pure Mojo |
-| `BROTLI` | `brotli.mojo`, which dlopens libbrotli on first use |
-| `LZ4_RAW`, legacy `LZ4` | `lz4.mojo`, which dlopens liblz4 on first use |
+| `BROTLI` | `brotli.mojo`, pure Mojo to read; writing dlopens libbrotlienc |
+| `LZ4_RAW`, legacy `LZ4` | `lz4.mojo`, pure Mojo |
 
 `PureCodecs` is the first four rows, for a program that must never load a C
 library. A reader on it that meets one of the others raises a message naming
