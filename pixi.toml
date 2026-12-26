@@ -111,6 +111,11 @@ profile-scan = { cmd = "mkdir -p build && mojo build bench/profile_scan.mojo -I 
 [package]
 name = "parquet-mojo"
 version = "0.18.0"
+description = "Native pure-Mojo Apache Parquet — footer, pages, every encoding, and Arrow output over the C Data Interface."
+homepage = "https://magmalake.dev"
+repository = "https://github.com/magmalake/parquet.mojo"
+license = "Apache-2.0"
+license-file = "LICENSE"
 
 [package.build]
 backend = { name = "pixi-build-mojo", version = "0.3.*" }
