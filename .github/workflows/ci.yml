@@ -147,8 +147,8 @@ jobs:
   codecs:
     needs: release
     if: ${{ !cancelled() && needs.release.outputs.release_only != 'true' }}
-    # BROTLI and LZ4 are FFI tins: the pixi git source dependencies install
-    # libbrotli / liblz4 and their dlopen shims, while the Mojo sources come
+    # Writing BROTLI needs libbrotlienc: the brotli-mojo git dependency
+    # installs it, while the Mojo sources come
     # from the checkouts next door.
     name: codecs / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

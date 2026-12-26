@@ -83,7 +83,7 @@ mojo build app.mojo \
     -I ../hashes.mojo/src -I ../snappy.mojo/src -I ../avro.mojo/src
 ```
 
-The dependencies are pure Mojo, apart from the two noted at the end:
+The dependencies are pure Mojo, apart from the one noted at the end:
 [arrow-mlake.mojo](https://github.com/magmalake/arrow-mlake.mojo) for the Arrow
 memory layout and the C Data Interface,
 [thrift.mojo](https://github.com/magmalake/thrift.mojo) for the metadata,
@@ -91,10 +91,11 @@ memory layout and the C Data Interface,
 bloom filters' XXH64, [snappy.mojo](https://github.com/magmalake/snappy.mojo)
 for the SNAPPY codec,
 [deflate.mojo](https://github.com/magmalake/deflate.mojo) for the DEFLATE half
-of GZIP and [zstd.mojo](https://github.com/magmalake/zstd.mojo) for ZSTD.
-[lz4.mojo](https://github.com/magmalake/lz4.mojo) and
-[brotli.mojo](https://github.com/magmalake/brotli.mojo) bind C libraries, which
-are loaded the first time a page needs them — see [Codecs](#codecs).
+of GZIP, [zstd.mojo](https://github.com/magmalake/zstd.mojo) for ZSTD and
+[lz4.mojo](https://github.com/magmalake/lz4.mojo) for LZ4.
+[brotli.mojo](https://github.com/magmalake/brotli.mojo) decompresses in Mojo
+and compresses with libbrotlienc, a C library loaded the first time a BROTLI
+page is written — see [Codecs](#codecs).
 
 ### The Arrow layer lives next door
 
@@ -332,13 +333,13 @@ default, `AllCodecs`, is every codec the Parquet spec defines:
 | `SNAPPY` | ✅ (snappy.mojo, pure Mojo) | ✅ |
 | `GZIP` | ✅ (deflate.mojo, pure Mojo; gzip, zlib and bare DEFLATE framing) | ✅ |
 | `ZSTD` | ✅ (zstd.mojo, pure Mojo) | ✅ |
-| `BROTLI` | ✅ (brotli.mojo → libbrotli) | ❌ |
-| `LZ4_RAW` | ✅ (lz4.mojo → liblz4) | ❌ |
-| `LZ4` (Hadoop-framed, deprecated) | ✅ read only (lz4.mojo → liblz4) | ❌ |
+| `BROTLI` | ✅ (brotli.mojo, pure Mojo to read; writes through libbrotlienc) | ❌ |
+| `LZ4_RAW` | ✅ (lz4.mojo, pure Mojo) | ❌ |
+| `LZ4` (Hadoop-framed, deprecated) | ✅ read only (lz4.mojo, pure Mojo) | ❌ |
 
-libbrotli and liblz4 are loaded the first time a page needs them, so a file
-without those codecs never touches them. `PureCodecs` is for a program that
-must not load a C library at all:
+libbrotlienc is loaded the first time a BROTLI page is written; reading never
+loads a C library. `PureCodecs` is for a program that must not load one at all,
+and leaves out LZ4 as well:
 
 ```mojo
 from parquet import ParquetReader, PureCodecs

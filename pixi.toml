@@ -2,7 +2,7 @@
 authors = ["Marius S <39998+winding-lines@users.noreply.github.com>"]
 channels = ["https://conda.modular.com/max", "conda-forge"]
 name = "parquet.mojo"
-version = "0.18.0"
+version = "0.18.1"
 description = "Native pure-Mojo Apache Parquet — footer, pages, every encoding, and Arrow output over the C Data Interface."
 preview = ["pixi-build"]
 platforms = ["osx-arm64", "linux-64"]
@@ -88,8 +88,8 @@ stress-asan = { cmd = "tests/run_stress.sh asan" }
 # the header of tests/tsan_control.mojo.
 stress-tsan-control = { cmd = "mkdir -p build && mojo build --sanitize thread tests/tsan_control.mojo -I ../threads.mojo/src -I $THREADS_COMPAT -o build/tsan-control && { ./build/tsan-control || echo 'control: the allocating mode reported and aborted, which is the point — see the header of tests/tsan_control.mojo'; }" }
 
-# Running the LZ4 and BROTLI codecs needs their C libraries, which only this
-# environment installs: `pixi run -e codecs test-codecs`.
+# Writing BROTLI pages needs libbrotlienc, which only this environment
+# installs: `pixi run -e codecs test-codecs`.
 [feature.codecs.tasks]
 conformance = { cmd = "mkdir -p build && mojo build tools/conformance.mojo -I src -I ../arrow-mlake.mojo/src -I ../memory-region.mojo/src -I ../threads.mojo/src -I $THREADS_COMPAT -I ../thrift.mojo/src -I ../hashes.mojo/src -I ../snappy.mojo/src -I ../deflate.mojo/src -I ../zstd.mojo/src -I ../lz4.mojo/src -I ../brotli.mojo/src -o build/parquet-conformance && ./build/parquet-conformance" }
 test-codecs = { cmd = "mkdir -p build && mojo build tests/test_codecs.mojo -I src -I tests -I ../arrow-mlake.mojo/src -I ../memory-region.mojo/src -I ../threads.mojo/src -I $THREADS_COMPAT -I ../thrift.mojo/src -I ../hashes.mojo/src -I ../snappy.mojo/src -I ../deflate.mojo/src -I ../avro.mojo/src -I ../zstd.mojo/src -I ../lz4.mojo/src -I ../brotli.mojo/src -o build/parquet-codecs-test && ./build/parquet-codecs-test" }
@@ -110,7 +110,7 @@ profile-scan = { cmd = "mkdir -p build && mojo build bench/profile_scan.mojo -I 
 # Conda package name is parquet-mojo; the Mojo import stays `from parquet import …`.
 [package]
 name = "parquet-mojo"
-version = "0.18.0"
+version = "0.18.1"
 description = "Native pure-Mojo Apache Parquet — footer, pages, every encoding, and Arrow output over the C Data Interface."
 homepage = "https://magmalake.dev"
 repository = "https://github.com/magmalake/parquet.mojo"
@@ -139,8 +139,8 @@ hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "979edcd
 snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "861a8ae0a136eb8300fc35eab671826b65bb22a4" }
 deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "5a79334d549ccfabadcee78a83d3092d210ce0f1" }
 zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "09214588c2df12562cef99ee1a93c01bbf92ed12" }
-lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "937bb9f51f4d61287cba2f1c85c3918f14bedeca" }
-brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "8a6e59d4ee4e89847e67aa3e2a0315519dd399ee" }
+lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "4a6c16a444ffa0b3c77e8b329aa420348caa2d0b" }
+brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "a53d0f5c53a3ec08d54aa55a230d3ca628ff384a" }
 
 [package.build-dependencies]
 mojo-compiler = "==1.3.0"
@@ -154,8 +154,8 @@ hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "979edcd
 snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "861a8ae0a136eb8300fc35eab671826b65bb22a4" }
 deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "5a79334d549ccfabadcee78a83d3092d210ce0f1" }
 zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "09214588c2df12562cef99ee1a93c01bbf92ed12" }
-lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "937bb9f51f4d61287cba2f1c85c3918f14bedeca" }
-brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "8a6e59d4ee4e89847e67aa3e2a0315519dd399ee" }
+lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "4a6c16a444ffa0b3c77e8b329aa420348caa2d0b" }
+brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "a53d0f5c53a3ec08d54aa55a230d3ca628ff384a" }
 
 # threads.mojo keeps the declarations that toolchains spell differently in
 # `compat/`, and single-sources everything else. The `-I` is set once here
@@ -178,15 +178,14 @@ mojo = "==1.3.0"
 fmt = { cmd = "mojo format src tests bench" }
 format-check = { cmd = "mojo format src tests bench && git diff --exit-code -- src tests bench" }
 
-# ── codecs that load a C library ────────────────────────────────────────────
-# BROTLI and LZ4 are FFI tins; these git source dependencies put libbrotli,
-# liblz4 and their dlopen shims into the environment. The Mojo code still
+# ── the codec that loads a C library ────────────────────────────────────────
+# brotli.mojo compresses through libbrotlienc; this git source dependency puts
+# it into the environment. The Mojo code still
 # comes from the sibling source paths, like every other task (see the note at
 # the top of this file). Path dependencies would break `pixi install` for a
 # bare clone, since pixi solves every environment even when it installs one.
 [feature.codecs.dependencies]
-lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "937bb9f51f4d61287cba2f1c85c3918f14bedeca" }
-brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "8a6e59d4ee4e89847e67aa3e2a0315519dd399ee" }
+brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "a53d0f5c53a3ec08d54aa55a230d3ca628ff384a" }
 
 [target.osx-arm64.activation.env]
 SHLIB_EXT = ".dylib"
@@ -211,8 +210,8 @@ hashes-mojo = { git = "https://github.com/magmalake/hashes.mojo", rev = "979edcd
 snappy-mojo = { git = "https://github.com/magmalake/snappy.mojo", rev = "861a8ae0a136eb8300fc35eab671826b65bb22a4" }
 deflate-mojo = { git = "https://github.com/magmalake/deflate.mojo", rev = "5a79334d549ccfabadcee78a83d3092d210ce0f1" }
 zstd-mojo = { git = "https://github.com/magmalake/zstd.mojo", rev = "09214588c2df12562cef99ee1a93c01bbf92ed12" }
-lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "937bb9f51f4d61287cba2f1c85c3918f14bedeca" }
-brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "8a6e59d4ee4e89847e67aa3e2a0315519dd399ee" }
+lz4-mojo = { git = "https://github.com/magmalake/lz4.mojo", rev = "4a6c16a444ffa0b3c77e8b329aa420348caa2d0b" }
+brotli-mojo = { git = "https://github.com/magmalake/brotli.mojo", rev = "a53d0f5c53a3ec08d54aa55a230d3ca628ff384a" }
 
 [feature.bench.tasks]
 bench = "mkdir -p build && mojo build -I src -I $CONDA_PREFIX/lib/mojo bench/bench_parquet.mojo -o build/bench-parquet && ./build/bench-parquet"
