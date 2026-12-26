@@ -7,7 +7,7 @@ from the same file, both one value at a time and as a CRC32 over the lot.
 
 from fixtures_list import (
     core_fixtures,
-    default_codec_columns,
+    pure_codec_columns,
     iceberg_fixtures,
 )
 from fingerprint import (
@@ -82,6 +82,7 @@ from parquet import (
     ParquetReader,
     ParquetWriter,
     Predicate,
+    PureCodecs,
     RecordBatch,
     ScalarValue,
     Table,
@@ -218,22 +219,27 @@ def test_every_fixture_matches_pyarrow() raises:
     assert_true(total > 20000, String("only ", total, " values checked"))
 
 
-def test_default_codecs_read_their_columns() raises:
-    var n = check_fixture[DefaultCodecs](
-        String("codecs"), default_codec_columns(), 65536
+def test_pure_codecs_read_their_columns() raises:
+    var n = check_fixture[PureCodecs](
+        String("codecs"), pure_codec_columns(), 65536
     )
     assert_true(n > 1000)
 
 
-def test_unsupported_codec_says_so() raises:
+def test_the_default_reader_reads_zstd() raises:
     var r = ParquetReader.open(String(FIXTURES, "codecs.parquet"))
     r.select_columns([String("zstd")])
-    with assert_raises(contains="ZSTD"):
-        _ = r.read_table()
-    var r2 = ParquetReader.open(String(FIXTURES, "codecs.parquet"))
-    r2.select_columns([String("brotli")])
-    with assert_raises(contains="BROTLI"):
-        _ = r2.read_table()
+    assert_true(r.read_table().num_rows > 0)
+
+
+def test_unsupported_codec_says_so() raises:
+    for name in [String("brotli"), String("lz4")]:
+        var r = ParquetReader[PureCodecs].open(
+            String(FIXTURES, "codecs.parquet")
+        )
+        r.select_columns([name])
+        with assert_raises(contains="is not supported by this CodecSet"):
+            _ = r.read_table()
 
 
 def _chunk_page_counts(bytes: Span[UInt8, _]) raises -> Tuple[Int, Int]:

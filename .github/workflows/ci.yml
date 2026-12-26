@@ -91,6 +91,18 @@ jobs:
         with:
           repository: magmalake/deflate.mojo
           path: deflate.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/zstd.mojo
+          path: zstd.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/lz4.mojo
+          path: lz4.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/brotli.mojo
+          path: brotli.mojo
 
       - uses: actions/checkout@v4
         with:
@@ -107,11 +119,6 @@ jobs:
       - name: Unit tests, CLI build, and lint (mojolint --lsp)
         working-directory: parquet.mojo
         # `check` depends on `lint` (src, tests) and `lint-tools` (tools).
-        # `src` is the core package alone — the FFI codecs are the separate
-        # parquet-full-mojo package under `full/` — so `lint` only falls back
-        # to text mode on `tests/test_codecs.mojo`, which imports them.
-        # `lint-codecs` in the codecs job below resolves that and `full/`
-        # fully, with the sibling checkouts for it.
         run: pixi run check
 
       # `mojo format` runs in its own environment (`fmt`: the `mojo` package
@@ -140,9 +147,9 @@ jobs:
   codecs:
     needs: release
     if: ${{ !cancelled() && needs.release.outputs.release_only != 'true' }}
-    # ZSTD, BROTLI and LZ4 are FFI tins: the pixi git source dependencies
-    # install libzstd / libbrotli / liblz4 and their dlopen shims, while the
-    # Mojo sources come from the checkouts next door.
+    # BROTLI and LZ4 are FFI tins: the pixi git source dependencies install
+    # libbrotli / liblz4 and their dlopen shims, while the Mojo sources come
+    # from the checkouts next door.
     name: codecs / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -265,6 +272,18 @@ jobs:
         with:
           repository: magmalake/deflate.mojo
           path: deflate.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/zstd.mojo
+          path: zstd.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/lz4.mojo
+          path: lz4.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/brotli.mojo
+          path: brotli.mojo
 
       - uses: actions/checkout@v4
         with:
@@ -326,6 +345,18 @@ jobs:
         with:
           repository: magmalake/deflate.mojo
           path: deflate.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/zstd.mojo
+          path: zstd.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/lz4.mojo
+          path: lz4.mojo
+      - uses: actions/checkout@v4
+        with:
+          repository: magmalake/brotli.mojo
+          path: brotli.mojo
       - uses: prefix-dev/setup-pixi@v0.10.2
         with:
           pixi-version: v0.78.0

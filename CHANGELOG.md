@@ -10,6 +10,18 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+### Added
+
+- `PureCodecs`: every codec that needs no C library, ZSTD included (#99).
+
+### Changed
+
+- `AllCodecs` moved here from `parquet_full` and is the default for readers and writers (#99). Building from source paths needs zstd, lz4 and brotli on the include path.
+
+### Deprecated
+
+- `parquet-full-mojo` only re-exports `AllCodecs`; import it from `parquet` (#99).
+
 ## [0.17.3] - 2026-12-25
 
 ### Changed

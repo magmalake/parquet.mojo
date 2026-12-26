@@ -62,13 +62,19 @@ def codec_columns() -> List[String]:
     ]
 
 
-def default_codec_columns() -> List[String]:
-    """The subset of `codecs.parquet` that needs no FFI."""
-    return [String("none"), String("snappy"), String("gzip"), String("ints")]
+def pure_codec_columns() -> List[String]:
+    """The subset of `codecs.parquet` that `PureCodecs` covers: no FFI."""
+    return [
+        String("none"),
+        String("snappy"),
+        String("gzip"),
+        String("zstd"),
+        String("ints"),
+    ]
 
 
 def full_codec_columns() -> List[String]:
     """Every column of `codecs.parquet` — `AllCodecs` covers all seven Parquet
-    codecs, so this is `codec_columns()`. Kept as its own name because the
-    default set still covers only a subset."""
+    codecs, so this is `codec_columns()`. Kept as its own name because
+    `PureCodecs` covers only a subset."""
     return codec_columns()
