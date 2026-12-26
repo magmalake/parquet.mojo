@@ -18,9 +18,9 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 - `AllCodecs` moved here from `parquet_full` and is the default for readers and writers (#99). Building from source paths needs zstd, lz4 and brotli on the include path.
 
-### Deprecated
+### Removed
 
-- `parquet-full-mojo` only re-exports `AllCodecs`; import it from `parquet` (#99).
+- `parquet-full-mojo` and its `parquet_full` module; import `AllCodecs` from `parquet` (#99).
 
 ## [0.17.3] - 2026-12-25
 
