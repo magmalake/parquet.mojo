@@ -1,6 +1,6 @@
 # parquet.mojo
 
-[![mojoshelf](https://mojoshelf.org/badge/parquet-mojo.svg)](https://mojoshelf.org/tins/parquet-mojo) [![mojo nightly](https://mojoshelf.org/badge/parquet-mojo/nightly.svg)](https://mojoshelf.org/tins/parquet-mojo) [![Used by](https://mojourney.dev/badge/magmalake/parquet.mojo/used-by.svg)](https://mojourney.dev/repos/magmalake/parquet.mojo#used-by) [![Mojo version](https://mojourney.dev/badge/magmalake/parquet.mojo/mojo.svg)](https://mojourney.dev/repos/magmalake/parquet.mojo)
+[![Mojo Forge](https://img.shields.io/badge/Mojo_Forge-parquet-0ea5e9)](https://prefix.dev/channels/mojo-forge/packages/parquet) [![Used by](https://mojourney.dev/badge/magmalake/parquet.mojo/used-by.svg)](https://mojourney.dev/repos/magmalake/parquet.mojo#used-by) [![Mojo version](https://mojourney.dev/badge/magmalake/parquet.mojo/mojo.svg)](https://mojourney.dev/repos/magmalake/parquet.mojo)
 
 [![CI](https://github.com/magmalake/parquet.mojo/actions/workflows/ci.yml/badge.svg)](https://github.com/magmalake/parquet.mojo/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -54,17 +54,29 @@ for i in range(len(ids[0])):
 
 ## Install
 
+`parquet` is on [Mojo Forge](https://forge.mojolang.org), prebuilt for macOS (Apple silicon) and Linux (x86-64). It needs exactly Mojo 1.3.0:
+
 ```sh
-pixi shelf add parquet-mojo
+pixi init app -c conda-forge -c https://conda.modular.com/max -c https://forge.mojolang.org && cd app
+pixi add "mojo-compiler==1.3.0" \
+    "https://forge.mojolang.org::parquet" \
+    "https://forge.mojolang.org::brotli" \
+    "https://forge.mojolang.org::lz4" \
+    "https://forge.mojolang.org::snappy" \
+    "https://forge.mojolang.org::thrift"
 ```
+
+Name all of them, with the `https://forge.mojolang.org::` part: conda-forge has other packages called
+`brotli`, `lz4`, `snappy` and `thrift`, and pixi looks for those there
+otherwise ([rattler#3458](https://github.com/conda/rattler/issues/3458)).
+
+[mojoshelf](https://mojoshelf.org) has `parquet-mojo` 0.17.3, which `pixi shelf add parquet-mojo`
+builds from source. Newer versions are only on Mojo Forge. Use one or the other in a project: they install
+the same files.
 
 This reads and writes every codec in the Parquet spec. If you used
 `parquet-full-mojo`, switch to this package and write
 `from parquet import AllCodecs`, or drop the parameter: it is the default.
-
-Working with a coding agent? `npx skills add mojoshelf/mojoshelf --skill mojoshelf-consume --yes` teaches it to find and install tins itself — it installs the `shelf` CLI too.
-
-That resolves the tin from [mojoshelf](https://mojoshelf.org) and adds it — along with the tins it depends on — as **pixi git source dependencies**. magmalake tins are not published to a conda channel, so `pixi add parquet-mojo` will not find them.
 
 As a dependency declaration:
 
@@ -79,8 +91,10 @@ the include path instead and check the sibling tins out next to it:
 
 ```console
 mojo build app.mojo \
-    -I ../parquet.mojo/src -I ../arrow-mlake.mojo/src -I ../thrift.mojo/src \
-    -I ../hashes.mojo/src -I ../snappy.mojo/src -I ../avro.mojo/src
+    -I ../parquet.mojo/src -I ../arrow-mlake.mojo/src -I ../memory-region.mojo/src \
+    -I ../thrift.mojo/src -I ../hashes.mojo/src -I ../snappy.mojo/src \
+    -I ../deflate.mojo/src -I ../zstd.mojo/src -I ../lz4.mojo/src -I ../brotli.mojo/src \
+    -I ../threads.mojo/src -I ../threads.mojo/compat -I ../libc.mojo/src
 ```
 
 The dependencies are pure Mojo, apart from the one noted at the end:
