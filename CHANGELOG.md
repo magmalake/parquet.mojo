@@ -10,6 +10,12 @@ Releases before 0.8.0 predate this file; their contents are in the commit log
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-26
+
+### Changed
+
+- Pins arrow-mlake-mojo 0.5.4, threads-mojo 0.8.0 and brotli-mojo 0.3.1, which call C through the [`libc`](https://github.com/magmalake/libc.mojo) package. Building from source paths needs `libc` on the include path.
+
 ## [0.18.1] - 2026-12-26
 
 ### Changed
