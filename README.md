@@ -70,10 +70,6 @@ Name all of them, with the `https://forge.mojolang.org::` part: conda-forge has 
 `brotli`, `lz4`, `snappy` and `thrift`, and pixi looks for those there
 otherwise ([rattler#3458](https://github.com/conda/rattler/issues/3458)).
 
-[mojoshelf](https://mojoshelf.org) has `parquet-mojo` 0.17.3, which `pixi shelf add parquet-mojo`
-builds from source. Newer versions are only on Mojo Forge. Use one or the other in a project: they install
-the same files.
-
 This reads and writes every codec in the Parquet spec. If you used
 `parquet-full-mojo`, switch to this package and write
 `from parquet import AllCodecs`, or drop the parameter: it is the default.
